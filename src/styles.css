@@ -1290,6 +1290,10 @@ button:disabled {
 
 .reader-top {
   flex: 0 0 auto;
+  position: relative;
+  /* 顶栏的毛玻璃会形成层叠上下文，把弹层困在里面；书页在 DOM 里靠后，
+     同级绘制时会盖住从顶栏垂下来的弹层。抬一层，弹层才能落到书页上面。 */
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -1703,6 +1707,22 @@ button:disabled {
 .rs-segment button.is-active {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.rs-select {
+  max-width: 150px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--reader-border);
+  border-radius: 8px;
+  background: transparent;
+  font-size: 12px;
+  color: var(--reader-ink);
+}
+
+.rs-select:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 
 .rs-toggle {
@@ -2885,6 +2905,29 @@ button:disabled {
   background: rgba(164, 69, 47, 0.12);
 }
 
+.chat-detail-row {
+  padding: 6px 16px 8px;
+}
+
+.chat-detail {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--accent);
+  border: 1px solid rgba(47, 107, 82, 0.3);
+  background: transparent;
+}
+
+.chat-detail:hover:not(:disabled) {
+  background: rgba(47, 107, 82, 0.08);
+}
+
+.chat-detail:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .chat-scope {
   padding: 10px 16px 12px;
   border-bottom: 1px solid var(--border);
@@ -3302,7 +3345,8 @@ button:disabled {
   position: absolute;
   left: 68px;
   bottom: 16px;
-  z-index: 12;
+  /* 全屏阅读的 overlay 在 z 15；查词卡片是它的兄弟节点，必须压过它才不会被书页挡住。 */
+  z-index: 19;
   width: 320px;
   max-height: 46vh;
   display: flex;
@@ -3312,6 +3356,61 @@ button:disabled {
   border: 1px solid var(--border);
   border-radius: 14px;
   box-shadow: var(--shadow-float);
+}
+
+/* 生成图片面板和查词卡同一位置；生成中只隐藏不卸载，等结果回来。 */
+.imagegen-panel {
+  position: absolute;
+  left: 68px;
+  bottom: 16px;
+  z-index: 19;
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  background: rgba(252, 251, 248, 0.97);
+  backdrop-filter: blur(18px);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-float);
+}
+
+.imagegen-panel.is-hidden {
+  display: none;
+}
+
+.imagegen-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.imagegen-prompt {
+  resize: vertical;
+  min-height: 64px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--paper, #fff);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.imagegen-prompt:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.imagegen-opts {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.imagegen-go {
+  justify-content: center;
+  gap: 7px;
 }
 
 .lookup-head {
@@ -3350,6 +3449,10 @@ button:disabled {
   line-height: 1.75;
   color: var(--ink);
   white-space: pre-wrap;
+}
+
+.lookup-text.is-streaming {
+  color: var(--ink-2);
 }
 
 .lookup-error {
@@ -3632,4 +3735,38 @@ button:disabled {
     border-left: 0;
     border-top: 1px solid var(--border);
   }
+}
+
+/* Shared workspace chrome also exists in production, without the experimental SDK. */
+.app { container: bookdesk / inline-size; }
+.topbar { gap: 12px; }
+.topbar-left { flex: 1; }
+.board-switcher { min-width: 0; }
+.workspace-entry { flex-shrink: 0; border: 1px solid var(--border); padding: 6px 9px; border-radius: 7px; font-size: 12px; white-space: nowrap; color: var(--accent); background: var(--bg-elevated); }
+.workspace-entry.is-active { background: var(--accent-soft); border-color: transparent; }
+.workspace-save { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-3); font-size: 11px; white-space: nowrap; }
+.workspace-save i { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.workspace-save.dirty i, .workspace-save.saving i { background: #ba9349; }
+.workspace-save.error { color: #a73b35; }
+.workspace-save.error i { background: #a73b35; }
+.workspace-retry { color: #a73b35; font-size: 12px; padding: 6px; }
+.workspace-pages { max-width: 110px; padding: 5px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-elevated); font: inherit; font-size: 11px; -webkit-app-region: no-drag; }
+.topbar-more { display: none; position: relative; }
+.topbar-more-menu { position: absolute; top: calc(100% + 10px); right: 0; width: 180px; border-radius: 12px; background: var(--bg-elevated); border: 1px solid var(--border); padding: 5px; box-shadow: var(--shadow-float); z-index: 50; }
+.topbar-more-menu button { display: block; width: 100%; text-align: left; border-radius: 6px; padding: 9px; font-size: 13px; }
+.topbar-more-menu button:hover { background: var(--accent-soft); }
+.workspace-companions, .workspace-companion-slot { display: contents; }
+.workspace-companion-slot[aria-hidden="true"] { display: none; }
+.workspace-companion-tabs { display: none; }
+@container bookdesk (max-width: 1399px) {
+  .topbar-right { gap: 6px; }
+  .topbar .board-name { max-width: 145px; }
+  .app.is-lab .sidebar { position: absolute; inset: 0 auto 0 0; box-shadow: var(--shadow-float); z-index: 10; }
+}
+@container bookdesk (max-width: 1199px) {
+  .topbar [data-topbar-secondary], .topbar .workspace-return { display: none; }
+  .topbar-more { display: block; }
+  .workspace-save:not(.error) > span { display: none; }
+  .topbar-left { gap: 8px; }
+  .topbar .board-name { max-width: 170px; }
 }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { MessageCircle, X } from "lucide-react";
 import { Library } from "../../mygo";
@@ -22,11 +22,13 @@ function deleteNode(nodeId: string) {
   window.dispatchEvent(new CustomEvent("bookdesk:delete-node", { detail: { nodeId } }));
 }
 
-function openChat(data: CharacterNodeData) {
+function openChat(data: CharacterNodeData, sessionKey?: string) {
   window.dispatchEvent(
     new CustomEvent("bookdesk:open-chat", {
       detail: {
-        characterId: typeof data.characterId === "string" ? data.characterId : null,
+        characterId: sessionKey ? null : typeof data.characterId === "string" ? data.characterId : null,
+        sessionKey,
+        isCopy: !!sessionKey,
         bookId: data.bookId ?? "",
         name: data.name ?? "",
         description: typeof data.description === "string" ? data.description : "",
@@ -36,10 +38,26 @@ function openChat(data: CharacterNodeData) {
 }
 
 export default function CharacterNode({ id, data, selected }: NodeProps) {
-  const d = data as CharacterNodeData;
-  const [editing, setEditing] = useState(false);
+  return <CharacterCard id={id} data={data as CharacterNodeData} selected={selected}>
+    <Handle type="target" position={Position.Left} className="node-handle" />
+    <Handle type="source" position={Position.Right} className="node-handle" />
+  </CharacterCard>;
+}
+
+export function CharacterCard({ id, data: d, selected, children, editing: controlledEditing, onEditingChange, sessionKey, onPickAvatar }: {
+  id: string; data: CharacterNodeData; selected?: boolean; children?: ReactNode; sessionKey?: string;
+  editing?: boolean; onEditingChange?: (editing: boolean) => void;
+  onPickAvatar?: () => void;
+}) {
+  const [localEditing, setLocalEditing] = useState(false);
+  const editing = controlledEditing ?? localEditing;
+  const setEditing = (value: boolean) => { setLocalEditing(value); onEditingChange?.(value); };
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  useEffect(() => {
+    if (controlledEditing) { setName(d.name ?? ""); setDescription(d.description ?? ""); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [controlledEditing]);
 
   const startEdit = () => {
     setName(d.name ?? "");
@@ -66,7 +84,7 @@ export default function CharacterNode({ id, data, selected }: NodeProps) {
         if (!editing) startEdit();
       }}
     >
-      <Handle type="target" position={Position.Left} className="node-handle" />
+      {children}
       <button
         className="node-delete"
         title="删除人物卡"
@@ -84,6 +102,7 @@ export default function CharacterNode({ id, data, selected }: NodeProps) {
           title="选择头像图片"
           onClick={(event) => {
             event.stopPropagation();
+            if (onPickAvatar) { onPickAvatar(); return; }
             void Library.pickImage()
               .then((relPath) => {
                 if (relPath) updateNode(id, { imageRelPath: relPath });
@@ -108,8 +127,10 @@ export default function CharacterNode({ id, data, selected }: NodeProps) {
             value={name}
             placeholder="人物名字"
             autoFocus
+            onPointerDown={(event) => event.stopPropagation()}
             onChange={(event) => setName(event.target.value)}
             onKeyDown={(event) => {
+              event.stopPropagation();
               if (event.key === "Enter") commit();
               if (event.key === "Escape") setEditing(false);
             }}
@@ -123,7 +144,8 @@ export default function CharacterNode({ id, data, selected }: NodeProps) {
       </div>
 
       {editing ? (
-        <div className="nodrag" onDoubleClick={(event) => event.stopPropagation()}>
+        <div className="nodrag" onPointerDown={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
           <textarea
             className="character-desc-input"
             value={description}
@@ -155,14 +177,13 @@ export default function CharacterNode({ id, data, selected }: NodeProps) {
           className="small-primary character-chat-button"
           onClick={(event) => {
             event.stopPropagation();
-            openChat(d);
+            openChat(d, sessionKey);
           }}
         >
           <MessageCircle size={14} />
           和 {d.name || "这个人物"} 对话
         </button>
       </div>
-      <Handle type="source" position={Position.Right} className="node-handle" />
     </article>
   );
 }

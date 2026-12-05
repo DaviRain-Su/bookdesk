@@ -9,6 +9,8 @@ export interface ChatTarget {
   bookTitle: string;
   name: string;
   description: string;
+  sessionKey?: string;
+  isCopy?: boolean;
 }
 
 interface ChatMessage {
@@ -33,7 +35,8 @@ export default function ChatPanel({ target, onClose }: Props) {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const streamRef = useRef<{ turnId: string; key: string } | null>(null);
 
-  const key = target ? (target.characterId ?? `${target.bookId}:${target.name}`) : "";
+  const key = target ? (target.sessionKey ?? target.characterId ?? `${target.bookId}:${target.name}`) : "";
+  const keyRef = useRef(key); keyRef.current = key;
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [allowFuture, setAllowFuture] = useState(false);
@@ -52,8 +55,15 @@ export default function ChatPanel({ target, onClose }: Props) {
     setStreamText("");
     setToolStatus("");
     setConfirmClear(false);
-    window.setTimeout(() => inputRef.current?.focus(), 220);
-  }, [key, target]);
+    const focus = window.setTimeout(() => {
+      if (!inputRef.current?.closest('[inert], [aria-hidden="true"]')) inputRef.current?.focus();
+    }, 220);
+    // 面板打开时顺手把外部 Agent 拉起来，第一次提问少等几秒。
+    void Ai.warmUp().catch(() => {});
+    return () => window.clearTimeout(focus);
+    // Updating a copy's name must not reset its conversation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
 
   useEffect(() => {
     const list = listRef.current;
@@ -78,7 +88,7 @@ export default function ChatPanel({ target, onClose }: Props) {
     const next = [...(historyRef.current.get(targetKey) ?? []), message];
     historyRef.current.set(targetKey, next);
     // 回复到达时用户可能已经切到别的人物，只更新对应的那段对话。
-    setMessages((current) => (key === targetKey ? next : current));
+    setMessages((current) => (keyRef.current === targetKey ? next : current));
   };
 
   const pushMessage = (message: ChatMessage) => appendTo(key, message);
@@ -122,10 +132,12 @@ export default function ChatPanel({ target, onClose }: Props) {
         text: `请求失败：${errorText(err)}`,
       });
     } finally {
-      streamRef.current = null;
-      setStreamText("");
-      setToolStatus("");
-      setSending(false);
+      if (streamRef.current?.turnId === turnId) {
+        streamRef.current = null;
+        if (keyRef.current === sendKey) {
+          setStreamText(""); setToolStatus(""); setSending(false);
+        }
+      }
     }
   };
 
@@ -144,9 +156,11 @@ export default function ChatPanel({ target, onClose }: Props) {
     setConfirmClear(false);
     await Ai.forgetSession(key).catch(() => {});
     historyRef.current.set(key, []);
-    setMessages([]);
-    setStreamText("");
-    setToolStatus("");
+    if (keyRef.current === key) {
+      setMessages([]);
+      setStreamText("");
+      setToolStatus("");
+    }
   };
 
   const streaming = sending && streamKey === key && streamText.length > 0;
@@ -166,7 +180,7 @@ export default function ChatPanel({ target, onClose }: Props) {
           <div>
             <h2>{target ? `和 ${target.name} 对话` : "对话"}</h2>
             <span className="drawer-sub">
-              {target ? `《${target.bookTitle}》` : "从人物卡打开"}
+              {target ? `${target.isCopy ? "副本人物 · " : ""}《${target.bookTitle}》` : "从人物卡打开"}
             </span>
           </div>
           <div className="drawer-actions">

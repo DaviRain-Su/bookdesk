@@ -59,7 +59,20 @@ export const DEFAULT_READER_SETTINGS: ReadingSettings = {
   convert: "none",
   zen: false,
   spread: false,
+  fontFamily: "",
 };
+
+// 没选字体时用的默认宋体栈；和 styles.css 的 --font-read 保持一致。
+export const DEFAULT_READER_FONT_STACK =
+  '"Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC", serif';
+
+// fontFamily 来自 Fonts.List 枚举的本机家族，可以安全地放进双引号；
+// 后面兜底宋体，防止选中的字体缺某本书需要的字形。
+export function readerFontFamily(settings: ReadingSettings): string {
+  const family = (settings.fontFamily ?? "").trim();
+  if (!family) return DEFAULT_READER_FONT_STACK;
+  return `"${family}", "Songti SC", "STSong", serif`;
+}
 
 export const COLUMN_WIDTH_OPTIONS = [
   { value: 620, label: "窄" },

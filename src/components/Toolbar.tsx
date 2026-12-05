@@ -8,6 +8,7 @@ import {
   Minus,
   MousePointer2,
   Plus,
+  Sparkles,
   Spline,
   SquarePlus,
   Type,
@@ -24,6 +25,8 @@ interface Props {
   onOpenLibrary: () => void;
   onFitView: () => void;
   onCreateBoard: () => void;
+  onGenerateImage: () => void;
+  onOpenCanvasLab?: () => void;
 }
 
 const tools: { id: Tool; label: string; icon: typeof Hand }[] = [
@@ -44,6 +47,8 @@ export default function Toolbar({
   onOpenLibrary,
   onFitView,
   onCreateBoard,
+  onGenerateImage,
+  onOpenCanvasLab,
 }: Props) {
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
@@ -97,9 +102,17 @@ export default function Toolbar({
         </button>
         {moreOpen ? (
           <div className="tool-more-menu" role="menu">
+            {onOpenCanvasLab ? <button role="menuitem" onClick={() => run(onOpenCanvasLab)}>
+              <SquarePlus size={15} />
+              白板实验
+            </button> : null}
             <button role="menuitem" onClick={() => run(onAddBook)}>
               <BookPlus size={15} />
               添加书籍…
+            </button>
+            <button role="menuitem" onClick={() => run(onGenerateImage)}>
+              <Sparkles size={15} />
+              AI 生成图片…
             </button>
             <button role="menuitem" onClick={() => run(onOpenLibrary)}>
               <Library size={15} />

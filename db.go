@@ -114,6 +114,12 @@ func migrate(d *sqlite.DB) error {
   image_rel_path TEXT,
   created_at INTEGER NOT NULL
 )`,
+		`CREATE TABLE IF NOT EXISTS canvas_labs (
+  board_id TEXT PRIMARY KEY,
+  version INTEGER NOT NULL,
+  document_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+)`,
 		`CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -961,7 +967,10 @@ func deleteBoard(id string) error {
 	if err != nil {
 		return err
 	}
-	_, err = d.Execute(context.Background(), "DELETE FROM whiteboards WHERE id = ?", id)
+	_, err = d.Transaction(context.Background(), []sqlite.Statement{
+		{SQL: "DELETE FROM canvas_labs WHERE board_id = ?", Args: []any{id}},
+		{SQL: "DELETE FROM whiteboards WHERE id = ?", Args: []any{id}},
+	})
 	return err
 }
 

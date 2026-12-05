@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { event as appEvent, onFileDrop } from "mygo-runtime";
 import type { Edge, Node, Viewport } from "@xyflow/react";
 import TopBar, { type BoardOption } from "./components/TopBar";
 import Toolbar, { type Tool } from "./components/Toolbar";
-import CanvasBoard, { markBoardDeleted, restoreBoardSaving } from "./components/CanvasBoard";
+import CanvasBoard, { markBoardDeleted, restoreBoardSaving, type CanvasBoardHandle } from "./components/CanvasBoard";
+import type { CanvasLabHandle } from "./components/canvas-lab/CanvasLab";
+import type { LegacyCanvasSnapshot } from "./lib/canvasLab";
 import LibraryDrawer, { type LibraryBook } from "./components/LibraryDrawer";
 import Sidebar from "./components/Sidebar";
 import ExcerptsPanel from "./components/ExcerptsPanel";
@@ -11,6 +13,7 @@ import SearchPanel from "./components/SearchPanel";
 import ChatPanel, { type ChatTarget } from "./components/ChatPanel";
 import AskPanel, { type AskRequest } from "./components/AskPanel";
 import SettingsPanel from "./components/SettingsPanel";
+import ImageGenPanel from "./components/ImageGenPanel";
 import LookupPanel, { type LookupRequest } from "./components/LookupPanel";
 import ShareCardDialog from "./components/ShareCardDialog";
 import BookExportDialog from "./components/BookExportDialog";
@@ -24,8 +27,10 @@ import { parseEdges, parseNodes, parseViewport } from "./lib/board";
 import { REVEAL_EVENT, type RevealTarget } from "./lib/reveal";
 import { EXPORT_BOOK_EVENT, SHARE_CARD_EVENT, type ShareCardRequest } from "./lib/share";
 import { createAutosave, flushOnLeave } from "./lib/autosave";
+import { workspaceLayout, type CompanionKind, type WorkspaceChrome, type WorkspaceTab } from "./lib/canvasWorkspace";
 
 type Toast = { id: string; message: string; kind: "info" | "error" };
+const ExperimentalCanvas = import.meta.env.DEV ? lazy(() => import("./components/canvas-lab/CanvasLab")) : null;
 
 interface BoardState {
   nodes: Node[];
@@ -50,11 +55,24 @@ export default function App() {
   const [board, setBoard] = useState<{ id: string; name: string } | null>(null);
   const [boards, setBoards] = useState<BoardOption[]>([]);
   const [boardState, setBoardState] = useState<BoardState | null>(null);
+  const [lab, setLab] = useState<{ boardId: string; source: LegacyCanvasSnapshot } | null>(null);
+  const [labTab, setLabTab] = useState<WorkspaceTab>(null);
+  const [companionKind, setCompanionKind] = useState<CompanionKind>("ask");
+  const [labChrome, setLabChrome] = useState<WorkspaceChrome>({ status: "saved", pages: [], currentPageId: "" });
+  const [requestedPanelWidth, setRequestedPanelWidth] = useState<number | null>(null);
+  const [workspaceWidth, setWorkspaceWidth] = useState(1440);
+  const appRef = useRef<HTMLDivElement>(null);
+  const boardController = useRef<CanvasBoardHandle | null>(null);
+  const labController = useRef<CanvasLabHandle | null>(null);
+  const enteringLab = useRef(false);
+  const boardLoadRequest = useRef(0);
+  const latestReading = useRef(new Map<string, { cfi: string; spineIndex?: number; percent?: number }>());
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [excerptsOpen, setExcerptsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [imageGenOpen, setImageGenOpen] = useState(false);
   const [chatTarget, setChatTarget] = useState<ChatTarget | null>(null);
   const [askRequest, setAskRequest] = useState<AskRequest | null>(null);
   const [lookup, setLookup] = useState<LookupRequest | null>(null);
@@ -74,6 +92,32 @@ export default function App() {
     initialPercent: number;
     initialReveal: RevealTarget | null;
   } | null>(null);
+  const workspaceRef = useRef({ lab, tab: labTab, kind: companionKind, reader: !!reader, boardId: board?.id });
+  workspaceRef.current = { lab, tab: labTab, kind: companionKind, reader: !!reader, boardId: board?.id };
+  const dockedCompanions = !!lab && !reader;
+  const layout = workspaceLayout(workspaceWidth, sidebarOpen, !!labTab, requestedPanelWidth);
+  useEffect(() => {
+    const root = appRef.current;
+    if (!root) return;
+    const update = () => { if (root.clientWidth > 0) setWorkspaceWidth(root.clientWidth); };
+    update();
+    const observer = new ResizeObserver(update); observer.observe(root);
+    return () => observer.disconnect();
+  }, []);
+  const dismissCompanion = useCallback((kind: CompanionKind) => {
+    const current = workspaceRef.current;
+    if (current.lab && !current.reader) {
+      if (current.tab === "companion" && current.kind === kind) setLabTab(null);
+      return;
+    }
+    if (kind === "chat") setChatTarget(null);
+    if (kind === "ask") setAskRequest(null);
+    if (kind === "image") setImageGenOpen(false);
+  }, []);
+  const showImageGenerator = useCallback(() => {
+    setSettingsOpen(false); setImageGenOpen(true); setCompanionKind("image");
+    if (workspaceRef.current.lab && !workspaceRef.current.reader) setLabTab("companion");
+  }, []);
   const [lastBookId, setLastBookId] = useState<string | null>(null);
   const [activeBookId, setActiveBookId] = useState<string | null>(null);
   const [readerSettings, setReaderSettings] =
@@ -97,6 +141,35 @@ export default function App() {
   }, []);
 
   const saveError = useCallback((message: string) => toast(message, "error"), [toast]);
+  const enterCanvasLab = useCallback(async () => {
+    const controller = boardController.current;
+    if (!ExperimentalCanvas || !controller || !board || enteringLab.current) return;
+    enteringLab.current = true;
+    try {
+      const source = await controller.capture();
+      if (boardController.current !== controller) return;
+      setLab({ boardId: board.id, source });
+      setLabTab(null);
+      setLabChrome({ status: "saved", pages: [], currentPageId: "" });
+      if (workspaceWidth < 1400) setSidebarOpen(false);
+      setTool("select");
+    } catch (error) { saveError(errorText(error)); }
+    finally { enteringLab.current = false; }
+  }, [board, saveError, workspaceWidth]);
+  const leaveCanvasLab = useCallback(async () => {
+    if (labController.current && !(await labController.current.flush())) return;
+    if (!lab) return;
+    setBoardState({
+      ...lab.source,
+      nodes: lab.source.nodes.map((node) => {
+        const progress = node.type === "book" ? latestReading.current.get(String(node.data.bookId)) : undefined;
+        return progress ? { ...node, data: { ...node.data, ...progress } } : node;
+      }),
+      stored: true,
+    });
+    setLab(null);
+    setLabTab(null);
+  }, [lab]);
   const settingsAutosave = useMemo(
     () => createAutosave(
       Reading.saveSettings,
@@ -202,13 +275,31 @@ export default function App() {
   }, []);
 
   const openBoard = useCallback(async (id: string) => {
+    if (labController.current && !(await labController.current.flush())) return false;
+    const request = ++boardLoadRequest.current;
     const full = await Board.load(id);
     if (!full) return false;
     const nodes = parseNodes(full.nodesJson);
+    const progress = new Map<string, { cfi: string; spineIndex?: number; percent?: number }>();
+    const bookIds = new Set(nodes.filter((node) => node.type === "book")
+      .map((node) => String(node.data.bookId ?? "")).filter(Boolean));
+    await Promise.all([...bookIds].map(async (bookId) => {
+      try {
+        const stored = latestReading.current.get(bookId) ?? await Reading.getProgress(bookId);
+        const saved = latestReading.current.get(bookId) ?? stored;
+        if (saved?.cfi) progress.set(bookId, { cfi: saved.cfi, spineIndex: saved.spineIndex, percent: saved.percent });
+      } catch { /* 进度暂不可读时保留布局中的位置。 */ }
+    }));
+    if (request !== boardLoadRequest.current) return true;
     const edges = parseEdges(full.edgesJson);
     setBoard({ id: full.id, name: full.name });
+    setLab(null);
+    setLabTab(null);
     setBoardState({
-      nodes,
+      nodes: nodes.map((node) => {
+        const saved = node.type === "book" ? progress.get(String(node.data.bookId)) : undefined;
+        return saved ? { ...node, data: { ...node.data, ...saved } } : node;
+      }),
       edges,
       viewport: parseViewport(full.viewportJson),
       stored: nodes.length > 0 || edges.length > 0,
@@ -406,6 +497,10 @@ export default function App() {
         }
         return;
       }
+      if (lab) {
+        window.dispatchEvent(new CustomEvent(REVEAL_EVENT, { detail: reveal }));
+        return;
+      }
       if (boardBookIds.includes(bookId)) {
         window.dispatchEvent(new CustomEvent(REVEAL_EVENT, { detail: reveal }));
         return;
@@ -416,7 +511,7 @@ export default function App() {
         }),
       );
     },
-    [boardBookIds, openReader, reader],
+    [boardBookIds, lab, openReader, reader],
   );
 
   // 搜索结果：书桌里放下并定位；阅读模式里打开对应书的全屏并跳过去。
@@ -463,6 +558,7 @@ export default function App() {
         spineIndex: location.spineIndex,
         query: quote,
         occurrence: 0,
+        cfi: location.cfi ?? null,
       };
       const book = books.find((b) => b.id === bookId);
       revealInBook(bookId, book?.title ?? "这本书", book?.author ?? null, reveal);
@@ -540,6 +636,7 @@ export default function App() {
         | undefined;
       if (!detail?.bookId || !detail.cfi) return;
       const bookId = detail.bookId;
+      latestReading.current.set(bookId, { cfi: detail.cfi, spineIndex: detail.spineIndex, percent: detail.percent });
       let saver = savers.get(bookId);
       if (!saver) {
         saver = createAutosave(
@@ -803,20 +900,24 @@ export default function App() {
   useEffect(() => {
     const onChat = (event: Event) => {
       const detail = (event as CustomEvent).detail as
-        | { characterId?: string | null; bookId?: string; name?: string; description?: string }
+        | { characterId?: string | null; bookId?: string; name?: string; description?: string; sessionKey?: string; isCopy?: boolean }
         | undefined;
       if (!detail?.bookId) return;
       const book = books.find((b) => b.id === detail.bookId);
       setLibraryOpen(false);
       setSearchOpen(false);
       setSettingsOpen(false);
-      setAskRequest(null);
+      if (!workspaceRef.current.lab) setAskRequest(null);
+      setCompanionKind("chat");
+      if (workspaceRef.current.lab && !workspaceRef.current.reader) setLabTab("companion");
       setChatTarget({
         characterId: typeof detail.characterId === "string" ? detail.characterId : null,
         bookId: detail.bookId,
         bookTitle: book?.title ?? "这本书",
         name: detail.name || "这个人物",
         description: detail.description ?? "",
+        sessionKey: detail.sessionKey,
+        isCopy: detail.isCopy,
       });
     };
     const onAsk = (event: Event) => {
@@ -829,7 +930,9 @@ export default function App() {
       setLibraryOpen(false);
       setSearchOpen(false);
       setSettingsOpen(false);
-      setChatTarget(null);
+      if (!workspaceRef.current.lab) setChatTarget(null);
+      setCompanionKind("ask");
+      if (workspaceRef.current.lab && !workspaceRef.current.reader) setLabTab("companion");
       setAskRequest({
         bookId: detail.bookId,
         bookTitle: detail.bookTitle || "这本书",
@@ -892,11 +995,16 @@ export default function App() {
   }, []);
 
   const addImageCard = useCallback(async () => {
+    const boardId = workspaceRef.current.boardId;
+    const copyId = workspaceRef.current.lab?.boardId;
     try {
       const relPath = await Library.pickImage();
       if (!relPath) return;
+      if (workspaceRef.current.boardId !== boardId || workspaceRef.current.lab?.boardId !== copyId) {
+        toast("画布已切换，请在目标画布重新选择图片。"); return;
+      }
       window.dispatchEvent(
-        new CustomEvent("bookdesk:add-image-card", { detail: { relPath } }),
+        new CustomEvent("bookdesk:add-image-card", { detail: { relPath, boardId } }),
       );
     } catch (err) {
       toast(`选择图片失败：${errorText(err)}`, "error");
@@ -904,7 +1012,8 @@ export default function App() {
   }, [toast]);
 
   return (
-    <div className="app">
+    <div ref={appRef} className={`app ${lab ? "is-lab" : ""}`}
+      style={{ "--workspace-panel-width": `${layout.panelWidth}px` } as CSSProperties}>
       {reader ? null : (
         <TopBar
           boards={boards}
@@ -921,6 +1030,11 @@ export default function App() {
           onCreateBoard={() => void createBoard()}
           onRenameBoard={(id, name) => void renameBoard(id, name)}
           onDeleteBoard={(id) => void deleteBoard(id)}
+          workspace={ExperimentalCanvas ? {
+            ...labChrome, active: !!lab,
+            onEnter: () => void enterCanvasLab(), onExit: () => void leaveCanvasLab(),
+            onRetry: () => void labController.current?.retry(), onPage: (id) => labController.current?.switchPage(id),
+          } : undefined}
           onOpenLibrary={() => {
             setSearchOpen(false);
             setSettingsOpen(false);
@@ -946,7 +1060,7 @@ export default function App() {
         />
       )}
       <div className={`app-body ${sidebarOpen ? "has-sidebar" : ""}`}>
-        <Toolbar
+        {lab ? null : <Toolbar
           tool={tool}
           onSelect={setTool}
           onAddTextCard={addTextCard}
@@ -961,7 +1075,9 @@ export default function App() {
           }}
           onFitView={() => window.dispatchEvent(new CustomEvent("bookdesk:fit-view"))}
           onCreateBoard={() => void createBoard()}
-        />
+          onGenerateImage={showImageGenerator}
+          onOpenCanvasLab={ExperimentalCanvas ? () => void enterCanvasLab() : undefined}
+        />}
         {sidebarOpen ? (
           <Sidebar
             books={books}
@@ -976,9 +1092,33 @@ export default function App() {
             onImport={() => void runImport()}
           />
         ) : null}
-        {board && boardState ? (
+        {board && lab && lab.boardId === board.id && ExperimentalCanvas ? (
+          <Suspense fallback={<div className="canvas-wrap canvas-loading">正在加载白板实验…</div>}>
+            <ExperimentalCanvas
+              key={board.id}
+              board={board}
+              source={lab.source}
+              controllerRef={labController}
+              onExit={() => void leaveCanvasLab()}
+              onOpenLibrary={() => setLibraryOpen(true)}
+              onAddImage={() => void addImageCard()}
+              onSaveError={saveError}
+              fullscreenOpen={!!reader}
+              books={books}
+              onChromeChange={setLabChrome}
+              panelTab={labTab}
+              onPanelTabChange={setLabTab}
+              panelWidth={layout.panelWidth}
+              maxPanelWidth={layout.maxPanelWidth}
+              onPanelWidthChange={setRequestedPanelWidth}
+              companionAvailable={!!askRequest || !!chatTarget || imageGenOpen}
+              onGenerateImage={showImageGenerator}
+            />
+          </Suspense>
+        ) : board && boardState ? (
           <CanvasBoard
             key={board.id}
+            controllerRef={boardController}
             tool={tool}
             board={board}
             initialNodes={boardState.nodes}
@@ -1039,8 +1179,30 @@ export default function App() {
           onClose={() => setSearchOpen(false)}
           onOpenHit={openSearchHit}
         />
-        <ChatPanel target={chatTarget} onClose={() => setChatTarget(null)} />
-        <AskPanel request={askRequest} onClose={() => setAskRequest(null)} />
+        <div className={`workspace-companions ${dockedCompanions ? "is-docked" : ""} ${labTab === "companion" ? "is-visible" : ""}`}
+          onPointerDownCapture={() => { if (dockedCompanions) window.dispatchEvent(new Event("bookdesk:lab-blur")); }}
+          onKeyDown={(event) => {
+            if (!dockedCompanions) return;
+            event.stopPropagation();
+            if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); setLabTab(null); }
+          }}
+          aria-hidden={dockedCompanions && labTab !== "companion"} inert={dockedCompanions && labTab !== "companion"}>
+          <nav className="workspace-companion-tabs" aria-label="伴读任务">
+            {chatTarget ? <button aria-pressed={companionKind === "chat"} onClick={() => setCompanionKind("chat")}>人物对话</button> : null}
+            {askRequest ? <button aria-pressed={companionKind === "ask"} onClick={() => setCompanionKind("ask")}>选区问答</button> : null}
+            <button aria-pressed={companionKind === "image"} onClick={() => { setImageGenOpen(true); setCompanionKind("image"); }}>生成图片</button>
+          </nav>
+          <div className="workspace-companion-slot" aria-hidden={companionKind !== "chat"} inert={companionKind !== "chat"}>
+            <ChatPanel target={chatTarget} onClose={() => dismissCompanion("chat")} />
+          </div>
+          <div className="workspace-companion-slot" aria-hidden={companionKind !== "ask"} inert={companionKind !== "ask"}>
+            <AskPanel request={askRequest} onClose={() => dismissCompanion("ask")} />
+          </div>
+          <div className="workspace-companion-slot" aria-hidden={companionKind !== "image"} inert={companionKind !== "image"}>
+            <ImageGenPanel open={imageGenOpen} boardId={board?.id}
+              workspaceKey={`${lab ? "lab" : "original"}:${board?.id ?? ""}`} onClose={() => dismissCompanion("image")} />
+          </div>
+        </div>
         <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
         <LookupPanel request={lookup} onClose={() => setLookup(null)} />
       </div>

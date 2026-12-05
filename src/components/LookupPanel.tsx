@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Languages, Loader2, X } from "lucide-react";
-import { Ai } from "../mygo";
+import { Ai, events } from "../mygo";
 
 export interface LookupRequest {
   word: string;
@@ -21,19 +21,33 @@ function errorText(err: unknown): string {
 export default function LookupPanel({ request, onClose }: Props) {
   const [loading, setLoading] = useState(false);
   const [text, setText] = useState("");
+  const [streamText, setStreamText] = useState("");
   const [error, setError] = useState("");
+  // 查词也有流式：内置 API 和外部 Agent 的回答都按 turnId 从这里接。
+  const turnRef = useRef("");
+
+  useEffect(() => {
+    const stop = events.acpUpdate.on((payload) => {
+      if (payload.kind !== "text" || payload.turnId !== turnRef.current) return;
+      setStreamText((current) => current + payload.text);
+    });
+    return stop;
+  }, []);
 
   useEffect(() => {
     if (!request) return;
     let cancelled = false;
+    const turnId = crypto.randomUUID();
+    turnRef.current = turnId;
     setLoading(true);
     setText("");
+    setStreamText("");
     setError("");
     void Ai.lookupWord({
       word: request.word,
       sentence: request.sentence || null,
       bookTitle: request.bookTitle || null,
-      turnId: crypto.randomUUID(),
+      turnId,
     })
       .then((reply) => {
         if (cancelled) return;
@@ -66,10 +80,14 @@ export default function LookupPanel({ request, onClose }: Props) {
       </header>
       <div className="lookup-body">
         {loading ? (
-          <div className="lookup-loading">
-            <Loader2 size={15} className="spin" />
-            <span>正在查…</span>
-          </div>
+          streamText ? (
+            <p className="lookup-text is-streaming">{streamText}</p>
+          ) : (
+            <div className="lookup-loading">
+              <Loader2 size={15} className="spin" />
+              <span>正在查…</span>
+            </div>
+          )
         ) : error ? (
           <p className="lookup-error">{error}</p>
         ) : (

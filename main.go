@@ -171,7 +171,7 @@ func onReady() {
 
 func main() {
 	mygo.App.SetName("书桌")
-	mygo.Bind(Library{}, Notes{}, Board{}, Search{}, Characters{}, Reading{}, Ai{}, Share{})
+	mygo.Bind(Library{}, Notes{}, Board{}, Search{}, Characters{}, Reading{}, Ai{}, Share{}, Fonts{}, Images{})
 	if err := mygo.Protocol.HandleFunc("books", handleBooksProtocol); err != nil {
 		log.Fatalf("注册 books 协议失败: %v", err)
 	}

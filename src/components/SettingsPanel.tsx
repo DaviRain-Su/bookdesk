@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
-import { KeyRound, Plug, X } from "lucide-react";
-import { Ai } from "../mygo";
+import { Image as ImageIcon, KeyRound, Plug, X } from "lucide-react";
+import { Ai, Images, type ImageStatus } from "../mygo";
 
 interface Props {
   open: boolean;
   onClose: () => void;
 }
+
+// 2026-11 现行 GPT Image 模型：Sunburst 出图精细，Flare 快。自定义模型直接填输入框。
+const IMAGE_MODEL_PRESETS = [
+  { id: "gpt-image-2.5-sunburst", label: "Sunburst" },
+  { id: "gpt-image-2.5-flare", label: "Flare" },
+] as const;
 
 function errorText(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -40,6 +46,14 @@ export default function SettingsPanel({ open, onClose }: Props) {
   const [testing, setTesting] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [imgStatus, setImgStatus] = useState<ImageStatus | null>(null);
+  const [imgKeyInput, setImgKeyInput] = useState("");
+  const [imgModel, setImgModel] = useState("");
+  const [imgBaseUrl, setImgBaseUrl] = useState("");
+  const [imgBusy, setImgBusy] = useState(false);
+  const [imgTesting, setImgTesting] = useState(false);
+  const [imgNotice, setImgNotice] = useState("");
+  const [imgError, setImgError] = useState("");
 
   const refresh = useCallback(async () => {
     try {
@@ -53,6 +67,14 @@ export default function SettingsPanel({ open, onClose }: Props) {
       setBaseUrl(status.baseUrl);
     } catch (err) {
       setError(`读取设置失败：${errorText(err)}`);
+    }
+  }, []);
+
+  const refreshImages = useCallback(async () => {
+    try {
+      setImgStatus(await Images.status());
+    } catch (err) {
+      setImgError(`读取图片设置失败：${errorText(err)}`);
     }
   }, []);
 
@@ -70,11 +92,15 @@ export default function SettingsPanel({ open, onClose }: Props) {
   useEffect(() => {
     if (!open) return;
     setKeyInput("");
+    setImgKeyInput("");
     setNotice("");
     setError("");
+    setImgNotice("");
+    setImgError("");
     void refresh();
     void refreshAgents();
-  }, [open, refresh, refreshAgents]);
+    void refreshImages();
+  }, [open, refresh, refreshAgents, refreshImages]);
 
   const save = async () => {
     setBusy(true);
@@ -157,6 +183,73 @@ export default function SettingsPanel({ open, onClose }: Props) {
       setError(`停止失败：${errorText(err)}`);
     } finally {
       setBusy(false);
+    }
+  };
+
+  // 生成图片的设置各自立即保存，不和上面 AI 引擎的「保存」按钮混在一起。
+  const saveImageKey = async () => {
+    setImgBusy(true);
+    setImgNotice("");
+    setImgError("");
+    try {
+      const key = imgKeyInput.trim();
+      if (key) await Images.setKey(key);
+      setImgKeyInput("");
+      await refreshImages();
+      setImgNotice("已保存 OpenAI API Key。");
+    } catch (err) {
+      setImgError(`保存失败：${errorText(err)}`);
+    } finally {
+      setImgBusy(false);
+    }
+  };
+
+  const clearImageKey = async () => {
+    setImgBusy(true);
+    setImgNotice("");
+    setImgError("");
+    try {
+      await Images.clearKey();
+      await refreshImages();
+      setImgNotice("已从系统钥匙串删除 OpenAI API Key。");
+    } catch (err) {
+      setImgError(`删除失败：${errorText(err)}`);
+    } finally {
+      setImgBusy(false);
+    }
+  };
+
+  const saveImageConfig = async () => {
+    setImgBusy(true);
+    setImgNotice("");
+    setImgError("");
+    try {
+      await Images.setConfig(imgModel.trim(), imgBaseUrl.trim());
+      await refreshImages();
+      setImgNotice("已保存图片模型设置。");
+    } catch (err) {
+      setImgError(`保存失败：${errorText(err)}`);
+    } finally {
+      setImgBusy(false);
+    }
+  };
+
+  const testImageConnection = async () => {
+    setImgTesting(true);
+    setImgNotice("");
+    setImgError("");
+    try {
+      const result = await Images.testConnection();
+      if (result.ok) {
+        setImgNotice(result.message);
+      } else {
+        setImgError(result.message);
+      }
+      await refreshImages();
+    } catch (err) {
+      setImgError(`检测失败：${errorText(err)}`);
+    } finally {
+      setImgTesting(false);
     }
   };
 
@@ -355,6 +448,83 @@ export default function SettingsPanel({ open, onClose }: Props) {
               </section>
             </>
           ) : null}
+
+          <section className="settings-section">
+            <div className="settings-label">
+              <ImageIcon size={14} />
+              <span>生成图片</span>
+              <span className={`settings-badge ${imgStatus?.hasKey ? "is-on" : ""}`}>
+                {imgStatus?.hasKey ? "Key 已保存" : "未配置"}
+              </span>
+            </div>
+            <input
+              className="settings-input"
+              type="password"
+              value={imgKeyInput}
+              placeholder={imgStatus?.hasKey ? "已存在系统钥匙串，输入新的可替换" : "sk-…"}
+              spellCheck={false}
+              autoComplete="off"
+              onChange={(event) => setImgKeyInput(event.target.value)}
+            />
+            <div className="settings-inline-actions">
+              <button
+                className="text-button"
+                onClick={() => void saveImageKey()}
+                disabled={imgBusy || !imgKeyInput.trim()}
+              >
+                保存 Key
+              </button>
+              <button
+                className="text-button"
+                onClick={() => void testImageConnection()}
+                disabled={imgTesting || imgBusy}
+              >
+                {imgTesting ? "正在检测…" : "检测连接"}
+              </button>
+              {imgStatus?.hasKey ? (
+                <button className="text-button is-danger-text" onClick={() => void clearImageKey()} disabled={imgBusy}>
+                  删除 Key
+                </button>
+              ) : null}
+            </div>
+            <p className="settings-hint">
+              生图用 OpenAI 的 GPT Image，请求从本机直连。首次使用前可能要在 OpenAI 后台完成组织验证。
+            </p>
+
+            <div className="settings-seg">
+              {IMAGE_MODEL_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  className={imgModel === preset.id ? "is-active" : ""}
+                  onClick={() => setImgModel(preset.id)}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <input
+              className="settings-input"
+              value={imgModel}
+              placeholder="gpt-image-2.5-sunburst"
+              spellCheck={false}
+              onChange={(event) => setImgModel(event.target.value)}
+            />
+            <p className="settings-hint">Sunburst 出图更精细，Flare 更快。用别的模型时填完整模型 ID。</p>
+
+            <input
+              className="settings-input"
+              value={imgBaseUrl}
+              placeholder="https://api.openai.com/v1"
+              spellCheck={false}
+              onChange={(event) => setImgBaseUrl(event.target.value)}
+            />
+            <p className="settings-hint">API 地址留空即用官方地址。改完点保存。</p>
+            <button className="text-button" onClick={() => void saveImageConfig()} disabled={imgBusy}>
+              保存图片设置
+            </button>
+            {imgNotice ? <div className="settings-notice">{imgNotice}</div> : null}
+            {imgError ? <div className="settings-notice is-error">{imgError}</div> : null}
+          </section>
 
           <section className="settings-section">
             <div className="settings-label">

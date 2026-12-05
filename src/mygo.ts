@@ -117,6 +117,14 @@ export interface BookShareList {
   items: BookShareItem[];
 }
 
+/** CanvasLabData 是与原画布分开保存的实验副本，不进入普通画布列表。 */
+export interface CanvasLabData {
+  boardId: string;
+  version: number;
+  documentJson: string;
+  updatedAt: number;
+}
+
 export interface Card {
   id: string;
   type: string;
@@ -166,6 +174,23 @@ export interface ChatReply {
   message: string;
 }
 
+/** FontCandidate 是阅读设置字体下拉里的一项；Family 直接进 CSS font-family。 */
+export interface FontCandidate {
+  family: string;
+}
+
+/** GenerateImageInput 是一次 AI 画图。Size 是「宽x高」，Quality 取低/中/高。 */
+export interface GenerateImageInput {
+  prompt: string;
+  size: string;
+  quality: string;
+}
+
+/** GeneratedImage 是生成结果：图片已经存进本机 images/ 目录。 */
+export interface GeneratedImage {
+  relPath: string;
+}
+
 export interface Highlight {
   id: string;
   bookId: string;
@@ -173,6 +198,19 @@ export interface Highlight {
   text: string;
   color: string;
   createdAt: number;
+}
+
+/** ImageStatus 是设置页「生成图片」一节的当前配置。 */
+export interface ImageStatus {
+  hasKey: boolean;
+  model: string;
+  baseUrl: string;
+}
+
+/** ImageTest 是设置页「检测连接」的结果。 */
+export interface ImageTest {
+  ok: boolean;
+  message: string;
 }
 
 export interface ImportError {
@@ -237,6 +275,7 @@ export interface ReaderModeEvent {
 /**
  * ReadingSettings 是全屏阅读的外观设置，全局共用一份。
  * 存进 settings 表，不新建数据库；书卡不读这份设置。
+ * FontFamily 为空表示默认的宋体栈；字体来自 Fonts.List 枚举的本机家族。
  */
 export interface ReadingSettings {
   theme: string;
@@ -247,6 +286,7 @@ export interface ReadingSettings {
   convert: string;
   zen: boolean;
   spread: boolean;
+  fontFamily: string;
 }
 
 /** ReadingState 是启动时要恢复的阅读状态。 */
@@ -294,6 +334,7 @@ export interface SearchHit {
 /**
  * SelectionAskInput 是划选一段文字后「问 AI / 解释 / 翻译」的请求。
  * 和人物对话一样，只带当前可见页和已读范围内的片段，不把整本书发出去。
+ * Detailed 是「再详细讲讲」：放宽回答长度限制，内置 API 换更高的 effort。
  */
 export interface SelectionAskInput {
   bookId: string;
@@ -305,6 +346,7 @@ export interface SelectionAskInput {
   chapterTitle: string | null;
   currentSpineIndex: number;
   allowFuture: boolean;
+  detailed: boolean;
   turnId: string;
   sessionKey: string;
 }
@@ -434,11 +476,17 @@ export const Board = {
   load(id: string): Promise<BoardData | null> {
     return call("Board.Load", id);
   },
+  loadLab(id: string): Promise<CanvasLabData | null> {
+    return call("Board.LoadLab", id);
+  },
   rename(id: string, name: string): Promise<BoardSummary> {
     return call("Board.Rename", id, name);
   },
   save(board: BoardData): Promise<void> {
     return call("Board.Save", board);
+  },
+  saveLab(value: CanvasLabData): Promise<void> {
+    return call("Board.SaveLab", value);
   },
   /** SetFolder 把画布放进文件夹；空字符串表示移出文件夹。 */
   setFolder(id: string, folder: string): Promise<void> {
@@ -519,7 +567,10 @@ export const Ai = {
   detectAgents(): Promise<AgentCandidate[]> {
     return call("Ai.DetectAgents");
   },
-  /** ForgetSession 清除某个角色（会话键）的对话记忆。 */
+  /**
+   * ForgetSession 清除某个角色（会话键）的对话记忆。
+   * 内置 API 的记忆也在这次一起清掉。
+   */
   forgetSession(sessionKey: string): Promise<void> {
     return call("Ai.ForgetSession", sessionKey);
   },
@@ -541,6 +592,14 @@ export const Ai = {
   /** TestAgent 是设置页的「检测」：按当前设置确认 Agent 能启动。 */
   testAgent(): Promise<AgentTest> {
     return call("Ai.TestAgent");
+  },
+  /**
+   * WarmUp 提前把外部 Agent 拉起来：打开对话或问 AI 面板时调用，
+   * 首次提问就省掉启动进程（尤其是走 npx 的适配器）的等待。
+   * 原生 Agent 一问一进程，没有常驻进程可预热；内置 API 也不用预热。
+   */
+  warmUp(): Promise<void> {
+    return call("Ai.WarmUp");
   },
 } as const;
 
@@ -572,6 +631,38 @@ export const Share = {
   /** SaveMarkdown 把同一份勾选写成 Markdown。 */
   saveMarkdown(input: BookExportInput): Promise<ShareFileResult> {
     return call("Share.SaveMarkdown", input);
+  },
+} as const;
+
+/** Fonts 是服务类型。 */
+export const Fonts = {
+  /** List 返回本机支持中文的字体家族；第一次调用后缓存。 */
+  list(): Promise<FontCandidate[]> {
+    return call("Fonts.List");
+  },
+} as const;
+
+/** Images 是服务类型。 */
+export const Images = {
+  clearKey(): Promise<void> {
+    return call("Images.ClearKey");
+  },
+  /** Generate 生成一张 PNG，存进本机 images/ 目录，返回相对路径。 */
+  generate(input: GenerateImageInput): Promise<GeneratedImage> {
+    return call("Images.Generate", input);
+  },
+  setConfig(model: string, baseURL: string): Promise<void> {
+    return call("Images.SetConfig", model, baseURL);
+  },
+  setKey(key: string): Promise<void> {
+    return call("Images.SetKey", key);
+  },
+  status(): Promise<ImageStatus> {
+    return call("Images.Status");
+  },
+  /** TestConnection 用 GET /models 验证 Key；不花钱，也能查到 401 / 组织验证之类的问题。 */
+  testConnection(): Promise<ImageTest> {
+    return call("Images.TestConnection");
   },
 } as const;
 

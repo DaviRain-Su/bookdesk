@@ -41,6 +41,7 @@ type BookProgress struct {
 
 // ReadingSettings 是全屏阅读的外观设置，全局共用一份。
 // 存进 settings 表，不新建数据库；书卡不读这份设置。
+// FontFamily 为空表示默认的宋体栈；字体来自 Fonts.List 枚举的本机家族。
 type ReadingSettings struct {
 	Theme       string  `json:"theme"`
 	FontSize    int64   `json:"fontSize"`
@@ -50,6 +51,7 @@ type ReadingSettings struct {
 	Convert     string  `json:"convert"`
 	Zen         bool    `json:"zen"`
 	Spread      bool    `json:"spread"`
+	FontFamily  string  `json:"fontFamily"`
 }
 
 func defaultReadingSettings() ReadingSettings {
@@ -60,6 +62,23 @@ func defaultReadingSettings() ReadingSettings {
 		ColumnWidth: 780,
 		Convert:     "none",
 	}
+}
+
+// sanitizeFontFamily 把字体名里能破坏 CSS 的字符剥掉：字体名会拼进 iframe 的样式里。
+func sanitizeFontFamily(input string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		switch r {
+		case '"', '\'', '`', '\\', ';', '{', '}', '<', '>':
+			return -1
+		}
+		return r
+	}, input)
+	cleaned = strings.TrimSpace(cleaned)
+	runes := []rune(cleaned)
+	if len(runes) > 100 {
+		cleaned = string(runes[:100])
+	}
+	return cleaned
 }
 
 // normalizeReadingSettings 把坏数据挡在阅读器外面。
@@ -97,6 +116,7 @@ func normalizeReadingSettings(s ReadingSettings) ReadingSettings {
 	default:
 		s.Convert = d.Convert
 	}
+	s.FontFamily = sanitizeFontFamily(s.FontFamily)
 	return s
 }
 

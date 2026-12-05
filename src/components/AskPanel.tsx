@@ -41,6 +41,9 @@ const MODE_QUESTION: Record<AskMode, string> = {
   translate: "翻译这段文字",
 };
 
+/** 「再详细讲讲」固定发的问题；内置 API 这时会换更高的 effort。 */
+const DETAIL_QUESTION = "再讲详细一些，把关键的地方展开。";
+
 function errorText(err: unknown): string {
   if (err instanceof Error) return err.message;
   return String(err);
@@ -92,7 +95,9 @@ export default function AskPanel({ request, onClose }: Props) {
     let focusTimer: number | undefined;
     if (request.mode === "ask") {
       autoSentRef.current = "";
-      focusTimer = window.setTimeout(() => inputRef.current?.focus(), 220);
+      focusTimer = window.setTimeout(() => {
+        if (!inputRef.current?.closest('[inert], [aria-hidden="true"]')) inputRef.current?.focus();
+      }, 220);
     }
     return () => {
       window.clearTimeout(focusTimer);
@@ -132,7 +137,7 @@ export default function AskPanel({ request, onClose }: Props) {
     }
   };
 
-  const send = async (questionOverride?: string) => {
+  const send = async (questionOverride?: string, detailed = false) => {
     if (!request || streamRef.current) return;
     const question = (questionOverride ?? input).trim();
     if (request.mode === "ask" && !question) return;
@@ -159,6 +164,7 @@ export default function AskPanel({ request, onClose }: Props) {
         chapterTitle: context?.chapterTitle ?? null,
         currentSpineIndex: context?.spineIndex ?? 0,
         allowFuture,
+        detailed,
         turnId,
         sessionKey: sessionKeyFor(request.bookId, request.selection),
       });
@@ -195,6 +201,12 @@ export default function AskPanel({ request, onClose }: Props) {
     // send 只依赖当前 request 和输入，这里按 requestKey 触发一次即可。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestKey]);
+
+  // 面板打开时顺手把外部 Agent 拉起来（内置 API 和原生 Agent 在后端会直接跳过），
+  // 第一次提问就不用等 npx 适配器启动。
+  useEffect(() => {
+    if (request) void Ai.warmUp().catch(() => {});
+  }, [request]);
 
   const stop = () => {
     if (streamRef.current) void Ai.cancel(streamRef.current).catch(() => {});
@@ -282,6 +294,16 @@ export default function AskPanel({ request, onClose }: Props) {
                   {toolStatus ? <span className="chat-tool-status">{toolStatus}</span> : null}
                 </div>
               ) : null}
+            </div>
+
+            <div className="chat-detail-row">
+              <button
+                className="chat-detail"
+                disabled={sending || mode === "translate" || !messages.some((message) => message.role === "assistant")}
+                onClick={() => void send(DETAIL_QUESTION, true)}
+              >
+                再详细讲讲
+              </button>
             </div>
 
             <div className="chat-composer">

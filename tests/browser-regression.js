@@ -36,6 +36,7 @@ window.mygo = {
       case "Ai.Ask":
         return new Promise((resolve, reject) => turns.push({ input: args[0], resolve, reject }));
       case "Ai.Cancel": return;
+      case "Ai.WarmUp": return;
       case "Library.List": return [{ id: "test-book", title: "回归测试书", author: null, coverRelPath: null, collection: null }];
       case "Library.EpubURL": return new Promise(() => {});
       case "Notes.ListHighlights":
@@ -60,6 +61,14 @@ window.mygo = {
       case "Reading.SaveSettings":
       case "Reading.SetLastMode":
       case "Reading.SetLastBook": return;
+      case "Fonts.List":
+        return [
+          { family: "Songti SC" },
+          { family: "Kaiti SC" },
+          { family: "PingFang SC" },
+        ];
+      case "Images.Status":
+        return { hasKey: false, model: "gpt-image-2.5-sunburst", baseUrl: "" };
       default: throw new Error(`未声明的测试调用：${method}`);
     }
   },

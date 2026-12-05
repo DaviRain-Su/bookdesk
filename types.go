@@ -196,6 +196,7 @@ type ChatReply struct {
 
 // SelectionAskInput 是划选一段文字后「问 AI / 解释 / 翻译」的请求。
 // 和人物对话一样，只带当前可见页和已读范围内的片段，不把整本书发出去。
+// Detailed 是「再详细讲讲」：放宽回答长度限制，内置 API 换更高的 effort。
 type SelectionAskInput struct {
 	BookID            string  `json:"bookId"`
 	BookTitle         string  `json:"bookTitle"`
@@ -206,6 +207,7 @@ type SelectionAskInput struct {
 	ChapterTitle      *string `json:"chapterTitle"`
 	CurrentSpineIndex int64   `json:"currentSpineIndex"`
 	AllowFuture       bool    `json:"allowFuture"`
+	Detailed          bool    `json:"detailed"`
 	TurnID            string  `json:"turnId"`
 	SessionKey        string  `json:"sessionKey"`
 }
@@ -298,4 +300,29 @@ type BookExportChoice struct {
 type BookExportInput struct {
 	BookID string             `json:"bookId"`
 	Items  []BookExportChoice `json:"items"`
+}
+
+// ImageStatus 是设置页「生成图片」一节的当前配置。
+type ImageStatus struct {
+	HasKey  bool   `json:"hasKey"`
+	Model   string `json:"model"`
+	BaseURL string `json:"baseUrl"`
+}
+
+// ImageTest 是设置页「检测连接」的结果。
+type ImageTest struct {
+	OK      bool   `json:"ok"`
+	Message string `json:"message"`
+}
+
+// GenerateImageInput 是一次 AI 画图。Size 是「宽x高」，Quality 取低/中/高。
+type GenerateImageInput struct {
+	Prompt  string `json:"prompt"`
+	Size    string `json:"size"`
+	Quality string `json:"quality"`
+}
+
+// GeneratedImage 是生成结果：图片已经存进本机 images/ 目录。
+type GeneratedImage struct {
+	RelPath string `json:"relPath"`
 }

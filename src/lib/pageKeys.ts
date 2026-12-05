@@ -36,8 +36,11 @@ export function bindPageKeys(
   const handle = (event: KeyboardEvent, fromContents: boolean) => {
     const direction = pageTurnForKey(event);
     if (!direction || !isReady()) return;
+    if (host.closest('[inert], [aria-hidden="true"]')) return;
     // 弹出的目录、设置、搜索或对话面板优先接收键盘。
-    if (doc.querySelector('.drawer.is-open, [role="dialog"], .toc-popover, .board-menu')) return;
+    if ([...doc.querySelectorAll('.drawer.is-open, [role="dialog"], .toc-popover, .board-menu')].some((node) =>
+      !node.closest('[inert], [aria-hidden="true"]') && node.getClientRects().length > 0 &&
+      win?.getComputedStyle(node).visibility !== "hidden")) return;
     const fullscreen = doc.querySelector(".reader-overlay");
     if (mode === "card") {
       if (fullscreen) return;
@@ -45,6 +48,8 @@ export function bindPageKeys(
         const selected = doc.querySelectorAll(".book-card.is-selected");
         if (selected.length !== 1 || !selected[0]?.contains(host)) return;
         const target = elementFor(event.target);
+        if (selected[0].getAttribute("data-reading-owner") === "dock" &&
+          (!target || !selected[0].contains(target))) return;
         // 焦点在侧栏或其他卡片时，保留那里的操作。
         if (target && target !== doc.body && target !== doc.documentElement &&
           !selected[0].contains(target) &&

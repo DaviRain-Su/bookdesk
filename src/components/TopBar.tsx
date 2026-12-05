@@ -14,6 +14,7 @@ import {
   Settings,
   Trash2,
 } from "lucide-react";
+import type { WorkspaceChrome } from "../lib/canvasWorkspace";
 
 export interface BoardOption {
   id: string;
@@ -43,6 +44,9 @@ interface Props {
   onCreateBoard: () => void;
   onRenameBoard: (id: string, name: string) => void;
   onDeleteBoard: (id: string) => void;
+  workspace?: WorkspaceChrome & {
+    active: boolean; onEnter: () => void; onExit: () => void; onRetry: () => void; onPage: (id: string) => void;
+  };
 }
 
 export default function TopBar({
@@ -67,12 +71,30 @@ export default function TopBar({
   onCreateBoard,
   onRenameBoard,
   onDeleteBoard,
+  workspace,
 }: Props) {
   const [open, setOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const close = (event: MouseEvent) => { if (!moreRef.current?.contains(event.target as Node)) setMoreOpen(false); };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [moreOpen]);
+  useEffect(() => {
+    if (!open && !moreOpen) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault(); event.stopPropagation(); setOpen(false); setMoreOpen(false);
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [moreOpen, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -109,6 +131,12 @@ export default function TopBar({
     if (name && current && name !== current.name) onRenameBoard(renamingId, name);
     setRenamingId(null);
   };
+  const saveText = ({ saved: "已保存", saving: "保存中…", dirty: "未保存", error: "保存失败" })[workspace?.status ?? "saved"];
+  const secondaryActions: [string, () => void][] = [
+    ["跨书搜索", onOpenSearch], [`摘录 ${highlightCount}`, onOpenExcerpts], ["书架", onOpenLibrary],
+    ["导入笔记", onImportNotes], ["添加书籍", onAddBook], ["设置", onOpenSettings],
+    ...(workspace?.active ? [["返回原画布", workspace.onExit] as [string, () => void]] : []),
+  ];
 
   return (
     <header className="topbar">
@@ -221,6 +249,21 @@ export default function TopBar({
             </div>
           ) : null}
         </div>
+        {workspace ? <button className={`workspace-entry ${workspace.active ? "is-active" : ""}`}
+          data-workspace-entry onClick={workspace.active ? workspace.onExit : workspace.onEnter}
+          title={workspace.active ? "新版画布 · 独立副本，点击返回原画布" : "打开当前画布的独立副本"}>
+          {workspace.active ? "新版预览" : "新版画布"}
+        </button> : null}
+        {workspace?.active ? <>
+          <span className={`workspace-save ${workspace.status}`} role="status" aria-label={`独立副本${saveText}`} title={`独立副本${saveText}`}>
+            <i /> <span>{saveText}</span>
+          </span>
+          {workspace.status === "error" ? <button className="workspace-retry" data-lab-action="retry" onClick={workspace.onRetry}>重试</button> : null}
+          {workspace.pages.length > 1 ? <select className="workspace-pages" aria-label="画布页面" value={workspace.currentPageId}
+            onChange={(e) => workspace.onPage(e.target.value)}>
+            {workspace.pages.map((page) => <option key={page.id} value={page.id}>{page.name}</option>)}
+          </select> : null}
+        </> : null}
       </div>
 
       <div className="topbar-right">
@@ -235,33 +278,44 @@ export default function TopBar({
         </button>
         <button
           className={`pill-button ${searchOpen ? "is-active" : ""}`}
+          data-topbar-secondary
           title="跨书搜索"
           onClick={onOpenSearch}
         >
           <Search size={15} />
           跨书搜索
         </button>
-        <button className="stat stat-button" title="查看所有摘录" onClick={onOpenExcerpts}>
+        <button className="stat stat-button" data-topbar-secondary title="查看所有摘录" onClick={onOpenExcerpts}>
           <Highlighter size={15} />
           <span>摘录 {highlightCount}</span>
         </button>
-        <button className="icon-button" onClick={onImportNotes} title="导入笔记">
+        <button className="icon-button" data-topbar-secondary onClick={onImportNotes} title="导入笔记">
           <NotebookPen size={17} />
         </button>
-        <button className="icon-button" onClick={onOpenLibrary} title="书架">
+        <button className="icon-button" data-topbar-secondary onClick={onOpenLibrary} title="书架">
           <Library size={17} />
         </button>
         <button
           className={`icon-button ${settingsOpen ? "is-active" : ""}`}
+          data-topbar-secondary
           onClick={onOpenSettings}
           title="设置"
         >
           <Settings size={17} />
         </button>
-        <button className="primary-button" onClick={onAddBook}>
+        <button className="primary-button" data-topbar-secondary onClick={onAddBook}>
           <BookPlus size={16} />
           添加书籍
         </button>
+        {workspace?.active ? <button className="pill-button workspace-return" data-lab-action="exit" onClick={workspace.onExit}>返回原画布</button> : null}
+        <div className="topbar-more" ref={moreRef}>
+          <button className="pill-button" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>更多操作<ChevronDown size={12} /></button>
+          {moreOpen ? <div role="menu" className="topbar-more-menu">
+            {secondaryActions.map(([label, action]) => <button role="menuitem" key={label} onClick={() => {
+              setMoreOpen(false); action();
+            }}>{label}</button>)}
+          </div> : null}
+        </div>
       </div>
     </header>
   );

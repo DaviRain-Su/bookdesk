@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import {
   ChevronLeft,
@@ -29,7 +29,15 @@ export interface BookNodeData {
 }
 
 export default function BookNode({ id, data, selected }: NodeProps) {
-  const d = data as BookNodeData;
+  return <BookCard id={id} data={data as BookNodeData} selected={selected}>
+    <Handle type="target" position={Position.Left} className="node-handle" />
+    <Handle type="source" position={Position.Right} className="node-handle" />
+  </BookCard>;
+}
+
+export function BookCard({ id, data: d, selected, children, readingOwner }: {
+  id: string; data: BookNodeData; selected?: boolean; children?: ReactNode; readingOwner?: "dock";
+}) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const progressRef = useRef<ReaderProgress | null>(null);
 
@@ -78,8 +86,7 @@ export default function BookNode({ id, data, selected }: NodeProps) {
   };
 
   return (
-    <article className={`card book-card ${selected ? "is-selected" : ""}`}>
-      <Handle type="target" position={Position.Left} className="node-handle" />
+    <article className={`card book-card ${selected ? "is-selected" : ""}`} data-reading-owner={readingOwner}>
       <header className="book-header">
         <div
           className="book-heading"
@@ -236,7 +243,7 @@ export default function BookNode({ id, data, selected }: NodeProps) {
           <ChevronRight size={16} />
         </button>
       </footer>
-      <Handle type="source" position={Position.Right} className="node-handle" />
+      {children}
     </article>
   );
 }

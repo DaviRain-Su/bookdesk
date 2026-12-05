@@ -10,7 +10,7 @@ import { registerReadingContext } from "../../lib/reading";
 import { convertHan } from "../../lib/han";
 import { REVEAL_EVENT, type RevealTarget } from "../../lib/reveal";
 import { highlightFill } from "./highlightColors";
-import { themeById, type ReaderTheme } from "./settings";
+import { readerFontFamily, themeById, type ReaderTheme } from "./settings";
 import { bindPageKeys } from "../../lib/pageKeys";
 
 export interface TocEntry {
@@ -120,7 +120,7 @@ html, body {
   color: ${theme.ink} !important;
 }
 body {
-  font-family: "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC", serif;
+  font-family: ${readerFontFamily(settings)};
   font-size: ${settings.fontSize}px !important;
   line-height: ${settings.lineHeight} !important;
   margin: 0;

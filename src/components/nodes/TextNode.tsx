@@ -1,4 +1,4 @@
-import { useContext, useState } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { MapPin, Quote, Share2, X } from "lucide-react";
 import { ActiveBookContext } from "../ActiveBookContext";
@@ -28,13 +28,29 @@ function deleteNode(nodeId: string) {
 }
 
 export default function TextNode({ id, data, selected }: NodeProps) {
-  const d = data as TextNodeData;
+  return <TextCard id={id} data={data as TextNodeData} selected={selected}>
+    <Handle type="target" position={Position.Left} className="node-handle" />
+    <Handle type="source" position={Position.Right} className="node-handle" />
+  </TextCard>;
+}
+
+export function TextCard({ id, data: d, selected, children, editing: controlledEditing, onEditingChange }: {
+  id: string; data: TextNodeData; selected?: boolean; children?: ReactNode;
+  editing?: boolean; onEditingChange?: (editing: boolean) => void;
+}) {
   const activeBookId = useContext(ActiveBookContext);
   const otherBook =
     !!activeBookId && !!d.sourceBookId && d.sourceBookId !== activeBookId;
-  const [editing, setEditing] = useState(false);
+  const [localEditing, setLocalEditing] = useState(false);
+  const editing = controlledEditing ?? localEditing;
+  const setEditing = (value: boolean) => { setLocalEditing(value); onEditingChange?.(value); };
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  useEffect(() => {
+    if (controlledEditing) { setTitle(d.title ?? ""); setBody(d.body ?? ""); }
+    // The draft is reset only when editing starts, not during unrelated renders.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [controlledEditing]);
 
   const startEdit = () => {
     setTitle(d.title ?? "");
@@ -54,7 +70,7 @@ export default function TextNode({ id, data, selected }: NodeProps) {
         if (!editing) startEdit();
       }}
     >
-      <Handle type="target" position={Position.Left} className="node-handle" />
+      {children}
       <button
         className="node-delete"
         title="删除卡片"
@@ -127,7 +143,8 @@ export default function TextNode({ id, data, selected }: NodeProps) {
       ) : null}
 
       {editing ? (
-        <div className="card-edit nodrag" onDoubleClick={(event) => event.stopPropagation()}>
+        <div className="card-edit nodrag" onPointerDown={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
           <input
             className="card-edit-title"
             value={title}
@@ -154,7 +171,7 @@ export default function TextNode({ id, data, selected }: NodeProps) {
             <button className="text-button" onClick={() => setEditing(false)}>
               取消
             </button>
-            <button className="small-primary" onClick={commit}>
+            <button className="small-primary" data-lab-action={onEditingChange ? "commit" : undefined} onClick={commit}>
               保存
             </button>
           </div>
@@ -167,7 +184,6 @@ export default function TextNode({ id, data, selected }: NodeProps) {
           </div>
         </>
       )}
-      <Handle type="source" position={Position.Right} className="node-handle" />
     </article>
   );
 }

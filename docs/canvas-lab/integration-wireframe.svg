@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900">
+  <defs>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="3" stdDeviation="7" flood-color="#23221e" flood-opacity=".06"/></filter>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8" fill="none" stroke="#8c927f"/></marker>
+  </defs>
+  <g font-family="'PingFang SC','Hiragino Sans GB',sans-serif" fill="#23221e">
+    <rect width="1440" height="900" fill="#f5f4f0"/>
+    <text x="24" y="27" font-size="15" fill="#5f5c52">融合设计草图 · 1440 宽 / 导航收起 / 阅读区已调宽 · 非运行截图</text>
+    <rect x="16" y="42" width="1408" height="54" rx="12" fill="#fbfaf7" stroke="#e6e2d8"/>
+    <rect x="34" y="57" width="25" height="25" rx="6" fill="#2f6b52"/>
+    <path d="M40 63H45V76H40ZM49 63H53V76H49Z" fill="#fff"/>
+    <text x="73" y="76" font-size="20" font-weight="600">书桌</text>
+    <path d="M130 56V82" stroke="#e6e2d8"/>
+    <text x="150" y="76" font-size="17">我的画布 ▾</text>
+    <rect x="263" y="57" width="80" height="25" rx="6" fill="#e7f0ea"/>
+    <text x="276" y="75" font-size="13" fill="#2f6b52">新版预览</text>
+    <circle cx="372" cy="70" r="3" fill="#2f6b52"/>
+    <text x="384" y="76" font-size="13" fill="#5f5c52">已保存</text>
+    <text x="873" y="76" font-size="15" fill="#2f6b52">继续阅读</text>
+    <text x="974" y="76" font-size="15" fill="#5f5c52">搜索</text>
+    <text x="1038" y="76" font-size="15" fill="#5f5c52">摘录</text>
+    <text x="1102" y="76" font-size="15" fill="#5f5c52">书架</text>
+    <text x="1166" y="76" font-size="15" fill="#5f5c52">设置</text>
+    <rect x="1240" y="55" width="165" height="29" rx="7" fill="#fff" stroke="#e6e2d8"/>
+    <text x="1268" y="75" font-size="14">返回原画布</text>
+
+    <rect x="16" y="108" width="846" height="734" rx="12" fill="#f5f4f0" stroke="#e6e2d8"/>
+    <text x="38" y="140" font-size="14" fill="#777367">画布</text>
+    <rect x="88" y="184" width="188" height="266" rx="14" fill="#fff" stroke="#e6e2d8" filter="url(#shadow)"/>
+    <rect x="104" y="200" width="156" height="174" rx="6" fill="#eee9da"/>
+    <text x="132" y="261" font-size="25" font-family="'Songti SC',serif">读书与思考</text>
+    <text x="142" y="292" font-size="13" fill="#777367">示例书籍</text>
+    <text x="106" y="403" font-size="17" font-weight="600">读书与思考</text>
+    <text x="106" y="429" font-size="13" fill="#777367">第三章 · 已读 67%</text>
+    <rect x="218" y="390" width="41" height="27" rx="5" fill="#e7f0ea"/>
+    <text x="225" y="409" font-size="12" fill="#2f6b52">阅读</text>
+
+    <path d="M276 274C319 274 312 251 350 251" fill="none" stroke="#8c927f" stroke-width="1.5" marker-end="url(#arrow)"/>
+    <path d="M276 336C328 336 299 510 350 510" fill="none" stroke="#8c927f" stroke-width="1.5" marker-end="url(#arrow)"/>
+    <rect x="352" y="171" width="337" height="236" rx="14" fill="#fff" stroke="#2f6b52" stroke-width="1.5" filter="url(#shadow)"/>
+    <text x="374" y="207" font-size="19" font-weight="600">工具应该安静</text>
+    <rect x="370" y="226" width="301" height="77" rx="7" fill="#fff7d8"/>
+    <text x="386" y="253" font-size="17" font-family="'Songti SC',serif">理解发生在你用自己的话</text>
+    <text x="386" y="280" font-size="17" font-family="'Songti SC',serif">把它说出来的那一刻。</text>
+    <text x="374" y="335" font-size="16" fill="#5f5c52">我的笔记：少一点界面，多一点思考。</text>
+    <path d="M374 355H666" stroke="#eeeae1"/>
+    <text x="374" y="383" font-size="13" fill="#777367">读书与思考 · 第三章</text>
+    <text x="579" y="383" font-size="13" fill="#2f6b52">回到书里</text>
+    <text x="645" y="383" font-size="13" fill="#5f5c52">分享</text>
+    <rect x="399" y="424" width="240" height="35" rx="8" fill="#fbfaf7" stroke="#e6e2d8" filter="url(#shadow)"/>
+    <text x="419" y="447" font-size="13" fill="#5f5c52">编辑　来源　复制　移除</text>
+
+    <rect x="352" y="490" width="337" height="176" rx="14" fill="#fff" stroke="#e6e2d8" filter="url(#shadow)"/>
+    <circle cx="394" cy="533" r="21" fill="#e7f0ea"/>
+    <text x="383" y="541" font-size="20" fill="#2f6b52">人</text>
+    <text x="431" y="530" font-size="18" font-weight="600">一个值得追问的人物</text>
+    <text x="431" y="553" font-size="13" fill="#777367">来自当前书籍</text>
+    <text x="376" y="591" font-size="16" fill="#5f5c52">把人物的选择与这段文字放在一起想。</text>
+    <rect x="374" y="615" width="110" height="30" rx="6" fill="#e7f0ea"/>
+    <text x="393" y="636" font-size="14" fill="#2f6b52">和 TA 对话</text>
+
+    <rect x="155" y="742" width="568" height="58" rx="13" fill="#fbfaf7" stroke="#e6e2d8" filter="url(#shadow)"/>
+    <rect x="167" y="753" width="67" height="36" rx="7" fill="#e7f0ea"/>
+    <text x="183" y="777" font-size="15" fill="#2f6b52">选择</text>
+    <text x="255" y="777" font-size="15" fill="#5f5c52">平移</text>
+    <text x="329" y="777" font-size="15" fill="#5f5c52">连线</text>
+    <path d="M386 756V786" stroke="#e6e2d8"/>
+    <text x="409" y="777" font-size="15" fill="#5f5c52">笔记卡</text>
+    <text x="501" y="777" font-size="15" fill="#5f5c52">图片</text>
+    <rect x="576" y="753" width="134" height="36" rx="7" fill="#fff" stroke="#e6e2d8"/>
+    <text x="601" y="777" font-size="15">＋ 添加</text>
+    <text x="37" y="824" font-size="13" fill="#777367">−　47%　＋　适应窗口</text>
+
+    <rect x="878" y="108" width="546" height="734" rx="12" fill="#fbfaf7" stroke="#e6e2d8"/>
+    <rect x="896" y="119" width="69" height="34" rx="6" fill="#e7f0ea"/>
+    <text x="914" y="142" font-size="15" fill="#2f6b52">阅读</text>
+    <text x="991" y="142" font-size="15" fill="#777367">卡片</text>
+    <text x="1074" y="142" font-size="15" fill="#777367">伴读</text>
+    <text x="1361" y="142" font-size="14" fill="#777367">收起</text>
+    <path d="M896 164H1404" stroke="#e6e2d8"/>
+    <text x="905" y="197" font-size="17" font-weight="600">读书与思考</text>
+    <text x="1191" y="197" font-size="13" fill="#777367">目录　搜索　全屏</text>
+    <rect x="897" y="217" width="508" height="556" rx="8" fill="#fff"/>
+    <g font-family="'Songti SC','Noto Serif CJK SC',serif">
+      <text x="936" y="282" font-size="29">第三章　慢一点</text>
+      <text x="937" y="340" font-size="21">工具越顺手，越容易让人误以为自己</text>
+      <text x="917" y="375" font-size="21">在前进。</text>
+      <text x="937" y="427" font-size="21">真正的进展往往很慢：读完一段话，</text>
+      <rect x="915" y="444" width="352" height="31" rx="2" fill="#fff3bf"/>
+      <text x="917" y="466" font-size="21">停一下，把它和自己的经验接起来。</text>
+      <text x="937" y="553" font-size="21">慢一点，把书读完，把卡片写完，</text>
+      <text x="917" y="588" font-size="21">再打开下一本。</text>
+    </g>
+    <rect x="1120" y="481" width="226" height="39" rx="8" fill="#fbfaf7" stroke="#e6e2d8" filter="url(#shadow)"/>
+    <text x="1140" y="506" font-size="14" fill="#2f6b52">划线　生成卡片　问 AI</text>
+    <path d="M917 794H1386" stroke="#e6e2d8" stroke-width="3"/>
+    <path d="M917 794H1231" stroke="#2f6b52" stroke-width="3"/>
+    <text x="914" y="823" font-size="13" fill="#777367">‹　第三章 / 三章</text>
+    <text x="1307" y="823" font-size="13" fill="#777367">67%　 ›</text>
+    <text x="24" y="876" font-size="15" fill="#5f5c52">一条产品顶栏 · 一条画布工具条 · 卡片原地编辑 · 阅读 / 卡片 / 伴读共用右侧区域</text>
+  </g>
+</svg>

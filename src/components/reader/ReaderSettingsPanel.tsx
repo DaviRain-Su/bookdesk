@@ -1,5 +1,6 @@
+import { useEffect, useState } from "react";
 import { Minus, Plus, RotateCcw, X } from "lucide-react";
-import type { ReadingSettings } from "../../mygo";
+import { Fonts, type FontCandidate, type ReadingSettings } from "../../mygo";
 import {
   COLUMN_WIDTH_OPTIONS,
   DEFAULT_READER_SETTINGS,
@@ -32,6 +33,20 @@ export default function ReaderSettingsPanel({
   onClose,
 }: Props) {
   const classic = looksLikeClassic(bookTitle);
+  const [fonts, setFonts] = useState<FontCandidate[]>([]);
+
+  // 本机枚举一次就缓存在 Go 侧；拿不到字体列表时只显示默认选项。
+  useEffect(() => {
+    let cancelled = false;
+    Fonts.list()
+      .then((candidates) => {
+        if (!cancelled) setFonts(candidates);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   return (
     <>
@@ -65,6 +80,27 @@ export default function ReaderSettingsPanel({
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="rs-row">
+            <span className="rs-label">字体</span>
+            <select
+              className="rs-select"
+              value={settings.fontFamily}
+              onChange={(event) => onChange({ fontFamily: event.target.value })}
+              title="本机装了中文的字体"
+            >
+              <option value="">默认（宋体）</option>
+              {fonts.map((font) => (
+                <option
+                  key={font.family}
+                  value={font.family}
+                  style={{ fontFamily: `"${font.family}", serif` }}
+                >
+                  {font.family}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="rs-row">

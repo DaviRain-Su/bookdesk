@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, type Ref } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -28,6 +28,11 @@ import type { BookLocation } from "../types";
 import { serializeEdges, serializeNodes, type BoardMeta } from "../lib/board";
 import { REVEAL_EVENT, type RevealTarget } from "../lib/reveal";
 import { createAutosave, flushOnLeave } from "../lib/autosave";
+import type { LegacyCanvasSnapshot } from "../lib/canvasLab";
+import { isBoardDeleted } from "../lib/boardLifecycle";
+export { markBoardDeleted, restoreBoardSaving } from "../lib/boardLifecycle";
+
+export interface CanvasBoardHandle { capture: () => Promise<LegacyCanvasSnapshot> }
 
 const nodeTypes = {
   book: BookNode,
@@ -35,18 +40,6 @@ const nodeTypes = {
   image: ImageNode,
   character: CharacterNode,
 };
-
-// 画布被删除后，卸载时的最后一次保存不能把它写回数据库。
-const deletedBoards = new Set<string>();
-
-export function markBoardDeleted(id: string) {
-  deletedBoards.add(id);
-}
-
-export function restoreBoardSaving(id: string) {
-  deletedBoards.delete(id);
-  window.dispatchEvent(new CustomEvent("bookdesk:retry-board-save", { detail: { id } }));
-}
 
 function ZoomBar() {
   const { zoom } = useViewport();
@@ -73,6 +66,7 @@ function ZoomBar() {
 }
 
 interface Props {
+  controllerRef?: Ref<CanvasBoardHandle>;
   tool: Tool;
   board: BoardMeta;
   initialNodes: Node[];
@@ -118,6 +112,7 @@ function findFreePosition(
 }
 
 function BoardCanvas({
+  controllerRef,
   tool,
   board,
   initialNodes,
@@ -131,7 +126,7 @@ function BoardCanvas({
 }: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(initialEdges);
-  const { screenToFlowPosition, setCenter, fitView } = useReactFlow();
+  const { screenToFlowPosition, setCenter, fitView, getViewport } = useReactFlow();
 
   useEffect(() => {
     const handler = () => {
@@ -148,19 +143,26 @@ function BoardCanvas({
   const viewportRef = useRef<Viewport>(initialViewport);
   const hydrated = useRef(false);
   const lastBookIds = useRef("");
+  const saveFailed = useRef(false);
 
   const autosave = useMemo(
     () => createAutosave(
-      (value: Parameters<typeof Board.save>[0]) =>
-        deletedBoards.has(value.id) ? Promise.resolve() : Board.save(value),
-      () => onSaveError("画布未能保存，改动暂留在当前窗口；请稍后重试。"),
+      async (value: Parameters<typeof Board.save>[0]) => {
+        if (isBoardDeleted(value.id)) return;
+        await Board.save(value);
+        saveFailed.current = false;
+      },
+      () => {
+        saveFailed.current = true;
+        onSaveError("画布未能保存，改动暂留在当前窗口；请稍后重试。");
+      },
       500,
     ),
     [onSaveError],
   );
 
   const scheduleSave = useCallback(() => {
-    if (deletedBoards.has(board.id)) return;
+    if (isBoardDeleted(board.id)) return;
     autosave.schedule({
       id: board.id,
       name: board.name,
@@ -175,6 +177,17 @@ function BoardCanvas({
     scheduleSave();
     void autosave.flush();
   }, [autosave, scheduleSave]);
+
+  useImperativeHandle(controllerRef, () => ({
+    async capture() {
+      if (isBoardDeleted(board.id)) throw new Error("原画布已删除。");
+      viewportRef.current = getViewport();
+      scheduleSave();
+      await autosave.flush();
+      if (saveFailed.current) throw new Error("请先成功保存原画布，再打开白板实验。");
+      return structuredClone({ nodes: nodesRef.current, edges: edgesRef.current, viewport: viewportRef.current });
+    },
+  }), [autosave, board.id, getViewport, scheduleSave]);
 
   useEffect(() => {
     if (!hydrated.current) {
@@ -595,8 +608,9 @@ function BoardCanvas({
 
   useEffect(() => {
     const handler = (event: Event) => {
-      const detail = (event as CustomEvent).detail as { relPath?: string } | undefined;
+      const detail = (event as CustomEvent).detail as { relPath?: string; boardId?: string } | undefined;
       if (!detail?.relPath) return;
+      if (detail.boardId && detail.boardId !== board.id) return;
       const name = detail.relPath.split("/").pop() ?? "";
       if (!name) return;
       const center = screenToFlowPosition({
@@ -623,7 +637,7 @@ function BoardCanvas({
     };
     window.addEventListener("bookdesk:add-image-card", handler);
     return () => window.removeEventListener("bookdesk:add-image-card", handler);
-  }, [persistNode, screenToFlowPosition, setNodes]);
+  }, [board.id, persistNode, screenToFlowPosition, setNodes]);
 
   useEffect(() => {
     const handler = (event: Event) => {
