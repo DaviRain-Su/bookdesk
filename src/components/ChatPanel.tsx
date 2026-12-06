@@ -19,6 +19,12 @@ interface ChatMessage {
   text: string;
 }
 
+interface ChatStream {
+  turnId: string;
+  streamText: string;
+  toolStatus: string;
+}
+
 interface Props {
   target: ChatTarget | null;
   onClose: () => void;
@@ -31,9 +37,10 @@ function errorText(err: unknown): string {
 
 export default function ChatPanel({ target, onClose }: Props) {
   const historyRef = useRef<Map<string, ChatMessage[]>>(new Map());
+  const streamsRef = useRef<Map<string, ChatStream>>(new Map());
+  const clearingRef = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const streamRef = useRef<{ turnId: string; key: string } | null>(null);
 
   const key = target ? (target.sessionKey ?? target.characterId ?? `${target.bookId}:${target.name}`) : "";
   const keyRef = useRef(key); keyRef.current = key;
@@ -48,12 +55,14 @@ export default function ChatPanel({ target, onClose }: Props) {
 
   useEffect(() => {
     if (!target) return;
+    const stream = streamsRef.current.get(key);
     setMessages(historyRef.current.get(key) ?? []);
     setInput("");
     setAllowFuture(false);
-    setSending(false);
-    setStreamText("");
-    setToolStatus("");
+    setSending(Boolean(stream));
+    setStreamKey(stream ? key : "");
+    setStreamText(stream?.streamText ?? "");
+    setToolStatus(stream?.toolStatus ?? "");
     setConfirmClear(false);
     const focus = window.setTimeout(() => {
       if (!inputRef.current?.closest('[inert], [aria-hidden="true"]')) inputRef.current?.focus();
@@ -72,13 +81,27 @@ export default function ChatPanel({ target, onClose }: Props) {
 
   useEffect(() => {
     const stop = events.acpUpdate.on((payload) => {
-      const stream = streamRef.current;
-      if (!stream || stream.turnId !== payload.turnId) return;
+      let streamKey: string | undefined;
+      let stream: ChatStream | undefined;
+      for (const [candidateKey, candidate] of streamsRef.current) {
+        if (candidate.turnId === payload.turnId) {
+          streamKey = candidateKey;
+          stream = candidate;
+          break;
+        }
+      }
+      if (!stream || streamKey === undefined) return;
       if (payload.kind === "text") {
-        setStreamText((current) => current + payload.text);
-        setToolStatus("");
+        const next = { ...stream, streamText: stream.streamText + payload.text, toolStatus: "" };
+        streamsRef.current.set(streamKey, next);
+        if (keyRef.current === streamKey) {
+          setStreamText(next.streamText);
+          setToolStatus("");
+        }
       } else if (payload.kind === "tool") {
-        setToolStatus(payload.text);
+        const next = { ...stream, toolStatus: payload.text };
+        streamsRef.current.set(streamKey, next);
+        if (keyRef.current === streamKey) setToolStatus(payload.text);
       }
     });
     return stop;
@@ -95,10 +118,11 @@ export default function ChatPanel({ target, onClose }: Props) {
 
   const send = async () => {
     const question = input.trim();
-    if (!question || sending || !target) return;
+    if (!question || !target || streamsRef.current.has(key) || clearingRef.current === key) return;
     const sendKey = key;
     const turnId = crypto.randomUUID();
-    streamRef.current = { turnId, key: sendKey };
+    // 同步登记，连点或快捷键重复触发时第二个请求也进不来。
+    streamsRef.current.set(sendKey, { turnId, streamText: "", toolStatus: "" });
     setStreamKey(sendKey);
     setStreamText("");
     setToolStatus("");
@@ -132,9 +156,10 @@ export default function ChatPanel({ target, onClose }: Props) {
         text: `请求失败：${errorText(err)}`,
       });
     } finally {
-      if (streamRef.current?.turnId === turnId) {
-        streamRef.current = null;
+      if (streamsRef.current.get(sendKey)?.turnId === turnId) {
+        streamsRef.current.delete(sendKey);
         if (keyRef.current === sendKey) {
+          setStreamKey("");
           setStreamText(""); setToolStatus(""); setSending(false);
         }
       }
@@ -142,24 +167,30 @@ export default function ChatPanel({ target, onClose }: Props) {
   };
 
   const stop = () => {
-    const stream = streamRef.current;
+    const stream = streamsRef.current.get(key);
     if (stream) void Ai.cancel(stream.turnId).catch(() => {});
   };
 
   const clearMemory = async () => {
-    if (!target || sending) return;
+    // 最小且可靠的清除策略：本轮未结束时禁止清除，迟到回复仍能正常落回历史。
+    if (!target || streamsRef.current.has(key) || clearingRef.current === key) return;
     if (!confirmClear) {
       setConfirmClear(true);
       window.setTimeout(() => setConfirmClear(false), 4000);
       return;
     }
     setConfirmClear(false);
-    await Ai.forgetSession(key).catch(() => {});
-    historyRef.current.set(key, []);
-    if (keyRef.current === key) {
-      setMessages([]);
-      setStreamText("");
-      setToolStatus("");
+    clearingRef.current = key;
+    try {
+      await Ai.forgetSession(key).catch(() => {});
+      historyRef.current.set(key, []);
+      if (keyRef.current === key) {
+        setMessages([]);
+        setStreamText("");
+        setToolStatus("");
+      }
+    } finally {
+      clearingRef.current = null;
     }
   };
 

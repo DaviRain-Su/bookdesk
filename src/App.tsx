@@ -39,6 +39,14 @@ interface BoardState {
   stored: boolean;
 }
 
+interface ReaderSession {
+  book: ReaderBook;
+  initialCfi: string | null;
+  initialSpineIndex: number;
+  initialPercent: number;
+  initialReveal: RevealTarget | null;
+}
+
 function errorText(err: unknown): string {
   if (err instanceof Error) return err.message;
   return String(err);
@@ -47,6 +55,15 @@ function errorText(err: unknown): string {
 function fileName(path: string): string {
   const parts = path.split("/");
   return parts[parts.length - 1] || path;
+}
+
+function syncBookCard(bookId: string, cfi: string) {
+  // 等全屏阅读卸载或替换后再通知书卡，避免两个引擎同时跳转。
+  window.setTimeout(() => {
+    window.dispatchEvent(new CustomEvent("bookdesk:sync-position", {
+      detail: { bookId, cfi },
+    }));
+  }, 0);
 }
 
 export default function App() {
@@ -67,6 +84,7 @@ export default function App() {
   const enteringLab = useRef(false);
   const boardLoadRequest = useRef(0);
   const latestReading = useRef(new Map<string, { cfi: string; spineIndex?: number; percent?: number }>());
+  const pendingCardSync = useRef(new Map<string, { cfi: string; spineIndex?: number; percent?: number }>());
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [excerptsOpen, setExcerptsOpen] = useState(false);
@@ -85,13 +103,9 @@ export default function App() {
     null,
   );
   // 全屏阅读与书桌共用同一份书、划线、进度；reader 非空时盖住主区域。
-  const [reader, setReader] = useState<{
-    book: ReaderBook;
-    initialCfi: string | null;
-    initialSpineIndex: number;
-    initialPercent: number;
-    initialReveal: RevealTarget | null;
-  } | null>(null);
+  const [reader, setReader] = useState<ReaderSession | null>(null);
+  const readerSessionRef = useRef<ReaderSession | null>(null);
+  readerSessionRef.current = reader;
   const workspaceRef = useRef({ lab, tab: labTab, kind: companionKind, reader: !!reader, boardId: board?.id });
   workspaceRef.current = { lab, tab: labTab, kind: companionKind, reader: !!reader, boardId: board?.id };
   const dockedCompanions = !!lab && !reader;
@@ -448,17 +462,36 @@ export default function App() {
       if (!book) return;
       openingReaderRef.current = true;
       try {
-        let initialCfi = cfi ?? reveal?.cfi ?? null;
+        const explicitCfi = cfi ?? reveal?.cfi ?? null;
+        let initialCfi = explicitCfi;
         let initialSpineIndex = 0;
         let initialPercent = 0;
+        const applyProgress = (progress: { cfi?: string | null; spineIndex?: number; percent?: number } | null) => {
+          if (!progress) return;
+          if (progress.cfi) initialCfi = progress.cfi;
+          initialSpineIndex = progress.spineIndex ?? 0;
+          initialPercent = progress.percent ?? 0;
+        };
+        // 书卡刚翻页时，最新 CFI 可能还在 300ms 的保存防抖队列里。
+        // 全屏刚退出时，书卡同步中的中间 relocation 也不能盖过退出位置。
+        const pending = pendingCardSync.current.get(bookId) ?? null;
+        if (!explicitCfi) applyProgress(pending ?? latestReading.current.get(bookId) ?? null);
         try {
           const progress = await Reading.getProgress(bookId);
-          initialCfi = initialCfi ?? progress?.cfi ?? null;
-          initialSpineIndex = progress?.spineIndex ?? 0;
-          initialPercent = progress?.percent ?? 0;
+          // 等待数据库时可能又有新翻页；显式搜索/摘录目标始终优先。
+          if (explicitCfi) {
+            initialSpineIndex = progress?.spineIndex ?? 0;
+            initialPercent = progress?.percent ?? 0;
+          } else {
+            applyProgress(pending ?? latestReading.current.get(bookId) ?? progress);
+          }
         } catch {
           /* 没有进度就从开头读 */
         }
+        const outgoing = readerSessionRef.current;
+        const outgoingProgress = outgoing && outgoing.book.id !== bookId
+          ? readerProgressRef.current ?? latestReading.current.get(outgoing.book.id)
+          : null;
         readerProgressRef.current = null;
         setLibraryOpen(false);
         setSearchOpen(false);
@@ -475,6 +508,10 @@ export default function App() {
           initialPercent,
           initialReveal: reveal ?? null,
         });
+        if (outgoing && outgoingProgress?.cfi) {
+          pendingCardSync.current.set(outgoing.book.id, outgoingProgress);
+          syncBookCard(outgoing.book.id, outgoingProgress.cfi);
+        }
         setLastBookId(book.id);
         void Reading.setLastMode("reader").catch(() => {});
         void Reading.setLastBook(book.id).catch(() => {});
@@ -603,14 +640,8 @@ export default function App() {
     setReader(null);
     void Reading.setLastMode("desk").catch(() => {});
     if (progress?.cfi) {
-      // 等全屏阅读卸载后再通知书卡，避免两边同时跳。
-      window.setTimeout(() => {
-        window.dispatchEvent(
-          new CustomEvent("bookdesk:sync-position", {
-            detail: { bookId: progress.bookId, cfi: progress.cfi },
-          }),
-        );
-      }, 0);
+      pendingCardSync.current.set(progress.bookId, progress);
+      syncBookCard(progress.bookId, progress.cfi);
     }
   }, [reader]);
 
@@ -628,14 +659,20 @@ export default function App() {
       const detail = (event as CustomEvent).detail as
         | {
             bookId?: string;
+            nodeId?: string;
             cfi?: string;
             spineIndex?: number;
             percent?: number;
             chapter?: string;
+            fromCardSync?: boolean;
           }
         | undefined;
       if (!detail?.bookId || !detail.cfi) return;
       const bookId = detail.bookId;
+      const pending = pendingCardSync.current.get(bookId);
+      // 同步全屏位置产生的书卡事件不是用户的新阅读位置；主动翻页才重新接管。
+      if (pending && detail.nodeId && detail.fromCardSync) return;
+      if (pending) pendingCardSync.current.delete(bookId);
       latestReading.current.set(bookId, { cfi: detail.cfi, spineIndex: detail.spineIndex, percent: detail.percent });
       let saver = savers.get(bookId);
       if (!saver) {

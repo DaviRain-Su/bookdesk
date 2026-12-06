@@ -15,7 +15,7 @@ import type { RevealTarget } from "../../lib/reveal";
 import FindPopover from "../reader/FindPopover";
 import SelectionMenu from "../reader/SelectionMenu";
 import TocPopover from "../reader/TocPopover";
-import { useEpubReader, type ReaderProgress } from "../reader/useEpubReader";
+import { useEpubReader } from "../reader/useEpubReader";
 
 export interface BookNodeData {
   bookId: string;
@@ -39,7 +39,6 @@ export function BookCard({ id, data: d, selected, children, readingOwner }: {
   id: string; data: BookNodeData; selected?: boolean; children?: ReactNode; readingOwner?: "dock";
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const progressRef = useRef<ReaderProgress | null>(null);
 
   const [tocOpen, setTocOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
@@ -52,7 +51,6 @@ export function BookCard({ id, data: d, selected, children, readingOwner }: {
     initialPercent: typeof d.percent === "number" ? d.percent : 0,
     initialReveal: d.reveal ?? null,
     onProgress: (progress) => {
-      progressRef.current = progress;
       window.dispatchEvent(
         new CustomEvent("bookdesk:book-progress", {
           detail: { nodeId: id, ...progress },
@@ -75,12 +73,8 @@ export function BookCard({ id, data: d, selected, children, readingOwner }: {
   const openFullscreen = () => {
     window.dispatchEvent(
       new CustomEvent("bookdesk:open-reader", {
-        detail: {
-          bookId: d.bookId,
-          cfi:
-            progressRef.current?.cfi ??
-            (typeof d.cfi === "string" ? d.cfi : null),
-        },
+        // App 里的最新进度同时覆盖书卡翻页和上一次全屏阅读。
+        detail: { bookId: d.bookId },
       }),
     );
   };

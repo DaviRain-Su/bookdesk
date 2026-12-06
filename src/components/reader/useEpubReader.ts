@@ -42,6 +42,8 @@ export interface ReaderProgress {
   spineIndex: number;
   percent: number;
   chapter: string;
+  /** 书卡为同步全屏位置而被动跳转；主动翻页时不带这个标记。 */
+  fromCardSync?: boolean;
 }
 
 export type ReaderAction =
@@ -270,6 +272,7 @@ export function useEpubReader(
   const lastSelectionCfi = useRef("");
   const pendingReveal = useRef<RevealTarget | null>(null);
   const pendingSyncCfi = useRef<string | null>(null);
+  const cardSyncRef = useRef(false);
   const revealRef = useRef<((target: RevealTarget) => void) | null>(null);
   const tempHighlightRef = useRef<string | null>(null);
   const clearSelectionRef = useRef<(() => void) | null>(null);
@@ -310,6 +313,7 @@ export function useEpubReader(
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<RevealTarget>).detail;
       if (!detail || detail.bookId !== bookId) return;
+      cardSyncRef.current = false;
       if (revealRef.current) void revealRef.current(detail);
       else pendingReveal.current = detail;
     };
@@ -412,8 +416,10 @@ export function useEpubReader(
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<{ bookId?: string; cfi?: string }>).detail;
       if (detail?.bookId !== bookId || !detail.cfi) return;
-      if (renditionRef.current) void renditionRef.current.display(detail.cfi);
-      else pendingSyncCfi.current = detail.cfi;
+      const cfi = detail.cfi;
+      cardSyncRef.current = true;
+      if (renditionRef.current) void renditionRef.current.display(cfi).catch(() => {});
+      else pendingSyncCfi.current = cfi;
     };
     window.addEventListener("bookdesk:sync-position", handler);
     return () => window.removeEventListener("bookdesk:sync-position", handler);
@@ -429,9 +435,11 @@ export function useEpubReader(
     const host = hostRef.current;
     if (!host) return;
     let ready = false;
+    cardSyncRef.current = false;
     const pageKeys = bindPageKeys(host, options.mode ?? "card", () => ready, (direction) => {
       const rendition = renditionRef.current;
       if (!rendition) return;
+      cardSyncRef.current = false;
       if (direction === "prev") void rendition.prev();
       else void rendition.next();
     });
@@ -739,7 +747,14 @@ export function useEpubReader(
             if (!head) return;
             const meta = doc.createElement("meta");
             meta.setAttribute("http-equiv", "Content-Security-Policy");
-            meta.setAttribute("content", "script-src 'none'; object-src 'none'; frame-src 'none'");
+            // epub.js 把包内图片、CSS、字体等替换为 blob:（部分打开方式为 data:）。
+            // 默认禁止外联，只放行这些包内资源和书本/主题必需的内联样式。
+            meta.setAttribute(
+              "content",
+              "default-src 'none'; script-src 'none'; object-src 'none'; frame-src 'none'; " +
+                "img-src blob: data:; style-src 'unsafe-inline' blob: data:; " +
+                "font-src blob: data:; media-src blob: data:",
+            );
             head.insertBefore(meta, head.firstChild);
             // meta refresh 能把 iframe 导航到别处，绕开上面的 CSP。
             for (const el of Array.from(doc.querySelectorAll('meta[http-equiv="refresh" i]'))) {
@@ -868,6 +883,7 @@ export function useEpubReader(
               spineIndex: index,
               percent: overall,
               chapter: label,
+              fromCardSync: cardSyncRef.current,
             });
           }
         });
@@ -1397,15 +1413,18 @@ export function useEpubReader(
   const turn = useCallback((dir: "prev" | "next") => {
     const rendition = renditionRef.current;
     if (!rendition) return;
+    cardSyncRef.current = false;
     if (dir === "prev") void rendition.prev();
     else void rendition.next();
   }, []);
 
   const jumpTo = useCallback((href: string) => {
+    cardSyncRef.current = false;
     void renditionRef.current?.display(href);
   }, []);
 
   const reveal = useCallback((target: RevealTarget) => {
+    cardSyncRef.current = false;
     void revealRef.current?.(target);
   }, []);
 

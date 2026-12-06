@@ -69,23 +69,20 @@ type nativeRun struct {
 }
 
 var (
-	nativeMu      sync.Mutex
-	nativeCurrent *nativeRun
-	nativeTurn    string
+	nativeMu   sync.Mutex
+	nativeRuns = map[string]*nativeRun{}
 )
 
 func nativeRegister(run *nativeRun, turnID string) {
 	nativeMu.Lock()
-	nativeCurrent = run
-	nativeTurn = turnID
+	nativeRuns[turnID] = run
 	nativeMu.Unlock()
 }
 
-func nativeUnregister(run *nativeRun) {
+func nativeUnregister(run *nativeRun, turnID string) {
 	nativeMu.Lock()
-	if nativeCurrent == run {
-		nativeCurrent = nil
-		nativeTurn = ""
+	if nativeRuns[turnID] == run {
+		delete(nativeRuns, turnID)
 	}
 	nativeMu.Unlock()
 }
@@ -112,26 +109,33 @@ func killGroup(cmd *exec.Cmd, sig syscall.Signal) {
 	}
 }
 
+// 测试替换这个变量即可记录信号，不需要启动或触碰真实进程。
+var nativeKillGroup = killGroup
+
 func nativeCancel(turnID string) {
 	nativeMu.Lock()
-	run := nativeCurrent
-	turn := nativeTurn
+	var run *nativeRun
+	if turnID != "" {
+		run = nativeRuns[turnID]
+	} else if len(nativeRuns) == 1 {
+		// 保留旧调用方不传 turnID 时的单请求行为；并发时不能随意挑一个取消。
+		for _, only := range nativeRuns {
+			run = only
+		}
+	}
 	nativeMu.Unlock()
 	if run == nil {
-		return
-	}
-	if turnID != "" && turnID != turn {
 		return
 	}
 	run.mu.Lock()
 	run.cancelled = true
 	run.mu.Unlock()
-	killGroup(run.cmd, syscall.SIGTERM)
+	nativeKillGroup(run.cmd, syscall.SIGTERM)
 	go func() {
 		select {
 		case <-run.done:
 		case <-time.After(stopTimeout):
-			killGroup(run.cmd, syscall.SIGKILL)
+			nativeKillGroup(run.cmd, syscall.SIGKILL)
 		}
 	}()
 }
@@ -387,7 +391,7 @@ func nativePrompt(
 	run := &nativeRun{cmd: cmd, done: make(chan struct{})}
 	defer close(run.done)
 	nativeRegister(run, turnID)
-	defer nativeUnregister(run)
+	defer nativeUnregister(run, turnID)
 
 	go drainNativeStderr(stderr, run)
 

@@ -16,6 +16,7 @@ let turns = [];
 let failBoard = false;
 let failCard = false;
 let failProgress = false;
+let failEntityDelete = false;
 let boardSequence = 0;
 let boards = [];
 
@@ -44,6 +45,12 @@ window.mygo = {
       case "Characters.List": return [];
       case "Notes.SaveCard":
         if (failCard) throw new Error("模拟卡片写入失败");
+        return { ...args[0], id: args[0].id ?? crypto.randomUUID() };
+      case "Notes.DeleteCard":
+      case "Characters.Delete":
+        if (failEntityDelete) throw new Error("模拟实体删除失败");
+        return;
+      case "Characters.Save":
         return { ...args[0], id: args[0].id ?? crypto.randomUUID() };
       case "Board.List": return boards.map((b) => ({ ...b, folder: null }));
       case "Board.Load": return structuredClone(boards.find((b) => b.id === args[0]) ?? null);
@@ -102,6 +109,7 @@ function reset() {
   failBoard = false;
   failCard = false;
   failProgress = false;
+  failEntityDelete = false;
 }
 async function mountApp() {
   reset();
@@ -193,6 +201,29 @@ await check("删除失败后当前画布继续保存", async () => {
   await until(() => document.querySelector(".text-card"), "删除失败后编辑");
   window.dispatchEvent(new Event("blur"));
   await until(() => JSON.parse(boards[0].nodesJson).length === 1, "删除失败后的保存恢复");
+});
+
+await check("键盘和按钮共用实体删除，失败时保留节点", async () => {
+  await mountApp();
+  emit("bookdesk:add-text-card");
+  await until(() => document.querySelector(".text-card") && matching("Notes.SaveCard").length === 1, "笔记卡创建");
+  await frame();
+  clicked(".text-card");
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+  await until(() => !document.querySelector(".text-card") && matching("Notes.DeleteCard").length === 1, "键盘删除笔记实体");
+
+  emit("bookdesk:add-character", { bookId: "test-book", name: "测试人物" });
+  await until(() => document.querySelector(".character-card"), "人物卡创建");
+  clicked(".character-card .node-delete");
+  await until(() => !document.querySelector(".character-card") && matching("Characters.Delete").length === 1, "按钮删除人物实体");
+
+  emit("bookdesk:add-text-card");
+  await until(() => document.querySelector(".text-card") && matching("Notes.SaveCard").length === 2, "第二张笔记卡创建");
+  await frame();
+  failEntityDelete = true;
+  clicked(".text-card .node-delete");
+  await until(() => document.querySelector(".toasts").textContent.includes("部分卡片未能删除"), "实体删除失败提示");
+  assert(document.querySelector(".text-card"), "实体删除失败后节点被移除");
 });
 
 await check("进度在防抖结束前 pagehide 保存，写入失败可重试", async () => {

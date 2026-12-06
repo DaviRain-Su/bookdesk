@@ -126,7 +126,7 @@ function BoardCanvas({
 }: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(initialEdges);
-  const { screenToFlowPosition, setCenter, fitView, getViewport } = useReactFlow();
+  const { screenToFlowPosition, setCenter, fitView, getViewport, deleteElements } = useReactFlow();
 
   useEffect(() => {
     const handler = () => {
@@ -655,26 +655,42 @@ function BoardCanvas({
     return () => window.removeEventListener("bookdesk:update-node", handler);
   }, [persistNode, setNodes]);
 
+  const beforeDelete = useCallback(async ({ nodes: deletedNodes, edges: deletedEdges }: { nodes: Node[]; edges: Edge[] }) => {
+    const accepted: Node[] = [];
+    let failed = false;
+    for (const node of deletedNodes) {
+      try {
+        const cardId = (node.data as { cardId?: string }).cardId;
+        if (typeof cardId === "string") await Notes.deleteCard(cardId);
+        if (node.type === "character") {
+          const characterId = (node.data as { characterId?: string }).characterId;
+          if (typeof characterId === "string") await Characters.delete(characterId);
+        }
+        accepted.push(node);
+      } catch {
+        failed = true;
+      }
+    }
+    if (!failed) return true;
+    onSaveError("部分卡片未能删除，已保留在画布上；请稍后重试。");
+    // 多选时只移除实体确实删掉的节点，失败节点及其连线继续保留。
+    const acceptedIds = new Set(accepted.map((node) => node.id));
+    const rejectedIds = new Set(deletedNodes.filter((node) => !acceptedIds.has(node.id)).map((node) => node.id));
+    return {
+      nodes: accepted,
+      edges: deletedEdges.filter((edge) => !rejectedIds.has(edge.source) && !rejectedIds.has(edge.target)),
+    };
+  }, [onSaveError]);
+
   useEffect(() => {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent).detail as { nodeId?: string } | undefined;
-      if (!detail?.nodeId) return;
-      const node = nodesRef.current.find((n) => n.id === detail.nodeId);
-      if (!node) return;
-      setNodes((nds) => nds.filter((n) => n.id !== detail.nodeId));
-      setEdges((eds) => eds.filter((e) => e.source !== detail.nodeId && e.target !== detail.nodeId));
-      const cardId = (node.data as { cardId?: string }).cardId;
-      if (typeof cardId === "string") void Notes.deleteCard(cardId).catch(() => {});
-      if (node.type === "character") {
-        const characterId = (node.data as { characterId?: string }).characterId;
-        if (typeof characterId === "string") {
-          void Characters.delete(characterId).catch(() => {});
-        }
-      }
+      if (!detail?.nodeId || !nodesRef.current.some((n) => n.id === detail.nodeId)) return;
+      void deleteElements({ nodes: [{ id: detail.nodeId }] });
     };
     window.addEventListener("bookdesk:delete-node", handler);
     return () => window.removeEventListener("bookdesk:delete-node", handler);
-  }, [setEdges, setNodes]);
+  }, [deleteElements]);
 
   useEffect(() => {
     const handler = (event: Event) => {
@@ -738,6 +754,7 @@ function BoardCanvas({
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={onConnect}
+        onBeforeDelete={beforeDelete}
         nodeTypes={nodeTypes}
         defaultViewport={initialViewport}
         fitView={!hasStoredViewport}
