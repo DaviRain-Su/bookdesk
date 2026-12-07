@@ -1,0 +1,55 @@
+# 发版：推一个 v* tag 就会构建 macOS 通用包（Apple Silicon + Intel）
+# 并发 GitHub Release。release notes 写在 annotated tag 的 message 里，
+# workflow 会把它原样取出来当 release body。
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: 安装前端依赖
+        run: bun install --frozen-lockfile
+
+      - name: 构建 macOS 通用包
+        run: CGO_ENABLED=1 go run github.com/egoist/mygo/cmd/mygo build -platform darwin/universal .
+
+      - name: 收集产物并生成校验和
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          dmg=$(find build -name '*.dmg' -print -quit)
+          if [ -z "$dmg" ]; then
+            echo "没找到 DMG" >&2
+            exit 1
+          fi
+          cp "$dmg" artifacts/
+          cd artifacts
+          shasum -a 256 -- ./*.dmg > SHA256SUMS
+
+      - name: 发布 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.md
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "书桌 $GITHUB_REF_NAME" \
+            --notes-file notes.md \
+            artifacts/*.dmg artifacts/SHA256SUMS
