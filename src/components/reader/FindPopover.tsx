@@ -22,7 +22,11 @@ export default function FindPopover({ bookId, open, onClose, onReveal }: Props) 
 
   useEffect(() => {
     if (!open) return;
-    const timer = window.setTimeout(() => inputRef.current?.focus(), 60);
+    const timer = window.setTimeout(() => {
+      if (!inputRef.current?.closest('[inert], [aria-hidden="true"]')) {
+        inputRef.current?.focus({ preventScroll: true });
+      }
+    }, 60);
     return () => window.clearTimeout(timer);
   }, [open]);
 

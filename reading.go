@@ -59,7 +59,7 @@ func defaultReadingSettings() ReadingSettings {
 		Theme:       "paper",
 		FontSize:    17,
 		LineHeight:  1.95,
-		ColumnWidth: 780,
+		ColumnWidth: 960,
 		Convert:     "none",
 	}
 }
@@ -104,12 +104,22 @@ func normalizeReadingSettings(s ReadingSettings) ReadingSettings {
 	} else if s.LineHeight > 2.4 {
 		s.LineHeight = 2.4
 	}
+	// 兼容旧版三档栏宽（窄 620 / 适中 780 / 宽 940），无痛升级到新版同档位，
+	// 避免老用户升级后依然被锁在旧默认 780px 的窄栏里。
+	switch s.ColumnWidth {
+	case 620:
+		s.ColumnWidth = 760
+	case 780:
+		s.ColumnWidth = 960
+	case 940:
+		s.ColumnWidth = 1200
+	}
 	if s.ColumnWidth == 0 {
 		s.ColumnWidth = d.ColumnWidth
 	} else if s.ColumnWidth < 560 {
 		s.ColumnWidth = 560
-	} else if s.ColumnWidth > 1100 {
-		s.ColumnWidth = 1100
+	} else if s.ColumnWidth > 1600 {
+		s.ColumnWidth = 1600
 	}
 	switch s.Convert {
 	case "none", "simplified", "traditional":

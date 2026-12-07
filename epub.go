@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"errors"
+	"html"
 	"io"
 	"path"
 	"strconv"
@@ -173,64 +174,8 @@ func getAttr(attrs, name string) (string, bool) {
 	return "", false
 }
 
-func decodeEntity(ent string) (rune, bool) {
-	if ent == "" {
-		return 0, false
-	}
-	if ent[0] == '#' {
-		base := 10
-		digits := ent[1:]
-		if len(digits) > 0 && (digits[0] == 'x' || digits[0] == 'X') {
-			base = 16
-			digits = digits[1:]
-		}
-		if digits == "" {
-			return 0, false
-		}
-		value, err := strconv.ParseUint(digits, base, 32)
-		if err != nil || value > 0x10FFFF {
-			return 0, false
-		}
-		return rune(value), true
-	}
-	named := map[string]rune{
-		"amp":    '&',
-		"lt":     '<',
-		"gt":     '>',
-		"quot":   '"',
-		"apos":   '\'',
-		"nbsp":   0xA0,
-		"mdash":  0x2014,
-		"ndash":  0x2013,
-		"hellip": 0x2026,
-		"ldquo":  0x201C,
-		"rdquo":  0x201D,
-		"lsquo":  0x2018,
-		"rsquo":  0x2019,
-		"middot": 0xB7,
-	}
-	if r, ok := named[ent]; ok {
-		return r, true
-	}
-	return 0, false
-}
-
 func appendDecoded(b *strings.Builder, s string) {
-	i := 0
-	for i < len(s) {
-		if s[i] == '&' {
-			if rel := strings.IndexByte(s[i:], ';'); rel >= 0 {
-				semi := i + rel
-				if r, ok := decodeEntity(s[i+1 : semi]); ok {
-					b.WriteRune(r)
-					i = semi + 1
-					continue
-				}
-			}
-		}
-		b.WriteByte(s[i])
-		i++
-	}
+	b.WriteString(html.UnescapeString(s))
 }
 
 func elementText(xml, wanted string) *string {
@@ -517,6 +462,78 @@ func readZipEntry(f *zip.File) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(r, maxEntryBytes))
 }
 
+func isFontObfuscationAlgorithm(alg string) bool {
+	switch strings.TrimSpace(alg) {
+	case "http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC":
+		return true
+	}
+	return false
+}
+
+// hasNonFontEncryption 判断 encryption.xml 是否包含除 EPUB 字体混淆外的加密条目。
+func hasNonFontEncryption(xml string) bool {
+	inEncrypted := false
+	isFontObf := false
+	i := 0
+	for {
+		tag, ok := nextTag(xml, i)
+		if !ok {
+			break
+		}
+		i = tag.contentStart
+		ln := localName(tag.name)
+		switch ln {
+		case "EncryptedData":
+			if tag.closing {
+				if inEncrypted && !isFontObf {
+					return true
+				}
+				inEncrypted = false
+				isFontObf = false
+			} else if tag.selfClosing {
+				return true
+			} else {
+				inEncrypted = true
+				isFontObf = false
+			}
+		case "EncryptionMethod":
+			if !inEncrypted || tag.closing {
+				continue
+			}
+			alg, ok := getAttr(tag.attrs, "Algorithm")
+			if !ok {
+				alg, ok = getAttr(tag.attrs, "algorithm")
+			}
+			if ok && isFontObfuscationAlgorithm(alg) {
+				isFontObf = true
+			} else {
+				return true
+			}
+		}
+	}
+	return inEncrypted && !isFontObf
+}
+
+func isImageManifestItem(item manifestItem) bool {
+	mt := strings.ToLower(strings.TrimSpace(item.mediaType))
+	if strings.HasPrefix(mt, "image/") {
+		return true
+	}
+	if mt != "" {
+		return false
+	}
+	switch strings.ToLower(path.Ext(item.href)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg":
+		return true
+	}
+	return false
+}
+
+type spineEntry struct {
+	idref  string
+	linear bool
+}
+
 func parseEpub(filePath string) (*epubParsed, error) {
 	reader, err := zip.OpenReader(filePath)
 	if err != nil {
@@ -531,7 +548,7 @@ func parseEpub(filePath string) (*epubParsed, error) {
 
 	if enc, ok := entries["META-INF/encryption.xml"]; ok {
 		if data, err := readZipEntry(enc); err == nil {
-			if strings.Contains(string(data), "EncryptedData") {
+			if hasNonFontEncryption(string(data)) {
 				return nil, errEncrypted
 			}
 		}
@@ -575,14 +592,14 @@ func parseEpub(filePath string) (*epubParsed, error) {
 	opf := string(opfBytes)
 
 	title := "未命名书籍"
-	if t := elementText(opf, "title"); t != nil {
+	if t := elementText(opf, "title"); t != nil && *t != "" {
 		title = *t
 	}
 	author := elementText(opf, "creator")
 	language := elementText(opf, "language")
 
 	var manifest []manifestItem
-	var spineIDs []string
+	var spineEntries []spineEntry
 	var coverID string
 	var coverHrefDirect string
 	// guide 里标成目录 / 封面 / 扉页的文档不进搜索索引。
@@ -622,11 +639,10 @@ func parseEpub(filePath string) (*epubParsed, error) {
 			if !ok {
 				continue
 			}
-			linear, ok := getAttr(tag.attrs, "linear")
-			if ok && strings.EqualFold(linear, "no") {
-				continue
-			}
-			spineIDs = append(spineIDs, idref)
+			linearAttr, hasLinear := getAttr(tag.attrs, "linear")
+			linear := !(hasLinear && strings.EqualFold(strings.TrimSpace(linearAttr), "no"))
+			// 保留所有 itemref 的原始下标，确保 SpineIndex 与 epub.js 完全一致。
+			spineEntries = append(spineEntries, spineEntry{idref: idref, linear: linear})
 		case "meta":
 			name, _ := getAttr(tag.attrs, "name")
 			if strings.EqualFold(name, "cover") {
@@ -649,14 +665,14 @@ func parseEpub(filePath string) (*epubParsed, error) {
 
 	var coverItem *manifestItem
 	for idx := range manifest {
-		if strings.Contains(manifest[idx].properties, "cover-image") {
+		if hasToken(manifest[idx].properties, "cover-image") && isImageManifestItem(manifest[idx]) {
 			coverItem = &manifest[idx]
 			break
 		}
 	}
 	if coverItem == nil && coverID != "" {
 		for idx := range manifest {
-			if manifest[idx].id == coverID {
+			if manifest[idx].id == coverID && isImageManifestItem(manifest[idx]) {
 				coverItem = &manifest[idx]
 				break
 			}
@@ -665,8 +681,8 @@ func parseEpub(filePath string) (*epubParsed, error) {
 	if coverItem == nil {
 		for idx := range manifest {
 			item := &manifest[idx]
-			if strings.HasPrefix(item.mediaType, "image/") &&
-				(strings.EqualFold(item.id, "cover") || strings.Contains(item.href, "cover")) {
+			if isImageManifestItem(*item) &&
+				(strings.EqualFold(item.id, "cover") || strings.Contains(strings.ToLower(item.href), "cover")) {
 				coverItem = item
 				break
 			}
@@ -675,7 +691,7 @@ func parseEpub(filePath string) (*epubParsed, error) {
 	if coverItem == nil && coverHrefDirect != "" {
 		resolved := resolveHref(opfPath, coverHrefDirect)
 		for idx := range manifest {
-			if manifest[idx].href == resolved {
+			if manifest[idx].href == resolved && isImageManifestItem(manifest[idx]) {
 				coverItem = &manifest[idx]
 				break
 			}
@@ -694,12 +710,15 @@ func parseEpub(filePath string) (*epubParsed, error) {
 	}
 
 	var chapters []epubChapter
-	for spineIndex, idref := range spineIDs {
+	for spineIndex, ref := range spineEntries {
+		if !ref.linear {
+			continue
+		}
 		href := ""
 		mediaType := ""
 		properties := ""
 		for _, item := range manifest {
-			if item.id == idref {
+			if item.id == ref.idref {
 				href = item.href
 				mediaType = item.mediaType
 				properties = item.properties

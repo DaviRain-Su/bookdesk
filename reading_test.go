@@ -158,8 +158,8 @@ func TestReadingSettings(t *testing.T) {
 	if settings.LineHeight != 1.5 {
 		t.Errorf("line height = %v, want 1.5", settings.LineHeight)
 	}
-	if settings.ColumnWidth != 1100 {
-		t.Errorf("column width = %d, want 1100", settings.ColumnWidth)
+	if settings.ColumnWidth != 1600 {
+		t.Errorf("column width = %d, want 1600", settings.ColumnWidth)
 	}
 
 	// 零值当作没填，不把字号压到最小值。
@@ -186,5 +186,13 @@ func TestReadingSettings(t *testing.T) {
 	}
 	if settings != defaultReadingSettings() {
 		t.Fatalf("malformed settings = %+v", settings)
+	}
+
+	// 旧版三档栏宽自动映射到新版同档位。
+	for legacy, upgraded := range map[int64]int64{620: 760, 780: 960, 940: 1200} {
+		got := normalizeReadingSettings(ReadingSettings{ColumnWidth: legacy})
+		if got.ColumnWidth != upgraded {
+			t.Errorf("legacy column width %d = %d, want %d", legacy, got.ColumnWidth, upgraded)
+		}
 	}
 }

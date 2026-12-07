@@ -117,14 +117,6 @@ export interface BookShareList {
   items: BookShareItem[];
 }
 
-/** CanvasLabData 是与原画布分开保存的实验副本，不进入普通画布列表。 */
-export interface CanvasLabData {
-  boardId: string;
-  version: number;
-  documentJson: string;
-  updatedAt: number;
-}
-
 export interface Card {
   id: string;
   type: string;
@@ -427,6 +419,10 @@ export const Library = {
   setCollection(bookID: string, collection: string): Promise<void> {
     return call("Library.SetCollection", bookID, collection);
   },
+  /** TakePendingOpenFiles 取出冷启动阶段在前端挂载前收到的打开文件路径，并标记前端已就绪。 */
+  takePendingOpenFiles(): Promise<string[]> {
+    return call("Library.TakePendingOpenFiles");
+  },
 } as const;
 
 /** Notes 负责划线与卡片。 */
@@ -476,17 +472,11 @@ export const Board = {
   load(id: string): Promise<BoardData | null> {
     return call("Board.Load", id);
   },
-  loadLab(id: string): Promise<CanvasLabData | null> {
-    return call("Board.LoadLab", id);
-  },
   rename(id: string, name: string): Promise<BoardSummary> {
     return call("Board.Rename", id, name);
   },
   save(board: BoardData): Promise<void> {
     return call("Board.Save", board);
-  },
-  saveLab(value: CanvasLabData): Promise<void> {
-    return call("Board.SaveLab", value);
   },
   /** SetFolder 把画布放进文件夹；空字符串表示移出文件夹。 */
   setFolder(id: string, folder: string): Promise<void> {

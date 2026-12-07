@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 func nowSeconds() int64 { return time.Now().Unix() }
@@ -90,14 +92,53 @@ func containsIgnoreCase(haystack, needle string) bool {
 	if needle == "" {
 		return true
 	}
-	return strings.Contains(strings.ToLower(haystack), strings.ToLower(needle))
+	_, _, ok := indexRangeIgnoreCase(haystack, needle)
+	return ok
+}
+
+// indexRangeIgnoreCase 在 haystack 中大小写不敏感查找 needle，返回原文中的字节区间 [start, end)。
+// 逐 rune 匹配避免 Unicode 大小写映射改变 UTF-8 字节长度（如 İ / K）时偏移错位或越界。
+func indexRangeIgnoreCase(haystack, needle string) (int, int, bool) {
+	if needle == "" {
+		return 0, 0, false
+	}
+	nRunes := make([]rune, 0, len(needle))
+	for _, r := range needle {
+		nRunes = append(nRunes, unicode.ToLower(r))
+	}
+	first := nRunes[0]
+	for i := 0; i < len(haystack); {
+		r, w := utf8.DecodeRuneInString(haystack[i:])
+		if unicode.ToLower(r) == first {
+			j := i + w
+			matched := true
+			for k := 1; k < len(nRunes); k++ {
+				if j >= len(haystack) {
+					matched = false
+					break
+				}
+				hr, hw := utf8.DecodeRuneInString(haystack[j:])
+				if unicode.ToLower(hr) != nRunes[k] {
+					matched = false
+					break
+				}
+				j += hw
+			}
+			if matched {
+				return i, j, true
+			}
+		}
+		i += w
+	}
+	return 0, 0, false
 }
 
 func indexOfIgnoreCase(haystack, needle string) int {
-	if needle == "" {
+	start, _, ok := indexRangeIgnoreCase(haystack, needle)
+	if !ok {
 		return -1
 	}
-	return strings.Index(strings.ToLower(haystack), strings.ToLower(needle))
+	return start
 }
 
 // floorCharBoundary 把字节位置退到 UTF-8 字符边界。

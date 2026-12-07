@@ -96,7 +96,9 @@ export default function AskPanel({ request, onClose }: Props) {
     if (request.mode === "ask") {
       autoSentRef.current = "";
       focusTimer = window.setTimeout(() => {
-        if (!inputRef.current?.closest('[inert], [aria-hidden="true"]')) inputRef.current?.focus();
+        if (!inputRef.current?.closest('[inert], [aria-hidden="true"]')) {
+          inputRef.current?.focus({ preventScroll: true });
+        }
       }, 220);
     }
     return () => {
@@ -140,7 +142,7 @@ export default function AskPanel({ request, onClose }: Props) {
   const send = async (questionOverride?: string, detailed = false) => {
     if (!request || streamRef.current) return;
     const question = (questionOverride ?? input).trim();
-    if (request.mode === "ask" && !question) return;
+    if (!question) return;
     const sendKey = requestKey;
     const turnId = crypto.randomUUID();
     streamRef.current = turnId;
@@ -226,6 +228,7 @@ export default function AskPanel({ request, onClose }: Props) {
       <aside
         className={`drawer ask-drawer ${request ? "is-open" : ""}`}
         aria-hidden={!request}
+        inert={!request}
         aria-label="问 AI"
       >
         <header className="drawer-head">
@@ -329,7 +332,7 @@ export default function AskPanel({ request, onClose }: Props) {
                 <button
                   className="small-primary chat-send"
                   onClick={() => void send()}
-                  disabled={mode === "ask" && !input.trim()}
+                  disabled={!input.trim()}
                   title="发送"
                 >
                   <Send size={14} />

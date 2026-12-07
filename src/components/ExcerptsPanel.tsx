@@ -79,6 +79,7 @@ export default function ExcerptsPanel({ open, books, onClose, onOpenHighlight }:
       <aside
         className={`drawer excerpts-drawer ${open ? "is-open" : ""}`}
         aria-hidden={!open}
+        inert={!open}
       >
         <header className="drawer-head">
           <div>

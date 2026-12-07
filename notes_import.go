@@ -53,6 +53,8 @@ func importNoteFiles(paths []string) (ImportNotesResult, error) {
 	// 只去重同一次导入里的重复条目；和书桌上已有卡片去重放在前端做，
 	// 因为卡片是否已经在画布上，后端看不到。
 	seen := make(map[string]bool)
+	books, _ := listBooks()
+	chaptersCache := make(map[string][]ChapterRangeRow)
 	for _, path := range paths {
 		notes, err := parseNotesFile(path)
 		if err != nil {
@@ -61,7 +63,7 @@ func importNoteFiles(paths []string) (ImportNotesResult, error) {
 		}
 		for _, note := range notes {
 			result.Total++
-			book := matchLibraryBook(note.BookTitle, note.Author)
+			book := matchLibraryBookIn(books, note.BookTitle, note.Author)
 			var bookID *string
 			if book != nil {
 				bookID = &book.ID
@@ -83,7 +85,15 @@ func importNoteFiles(paths []string) (ImportNotesResult, error) {
 				imported.Author = &author
 			}
 			if bookID != nil && imported.Quote != "" {
-				imported.Location = locateQuote(*bookID, imported.Quote)
+				chapters, ok := chaptersCache[*bookID]
+				if !ok {
+					loaded, err := allChapters(*bookID)
+					if err == nil {
+						chapters = loaded
+					}
+					chaptersCache[*bookID] = chapters
+				}
+				imported.Location = locateQuoteIn(*bookID, imported.Quote, chapters)
 			}
 			result.Notes = append(result.Notes, imported)
 		}
@@ -91,10 +101,22 @@ func importNoteFiles(paths []string) (ImportNotesResult, error) {
 	return result, nil
 }
 
+const maxNotesFileBytes = 32 * 1024 * 1024
+
 func parseNotesFile(path string) ([]parsedNote, error) {
-	data, err := os.ReadFile(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
+	}
+	if info.Size() > maxNotesFileBytes {
+		return nil, fmt.Errorf("笔记文件过大（超过 32 MB）")
+	}
+	data, err := readFileLimit(path, maxNotesFileBytes+1)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxNotesFileBytes {
+		return nil, fmt.Errorf("笔记文件过大（超过 32 MB）")
 	}
 	content := strings.TrimPrefix(string(data), "\ufeff")
 	switch strings.ToLower(filepath.Ext(path)) {
@@ -342,12 +364,16 @@ func normalizeTitle(text string) string {
 
 // matchLibraryBook 先按书名精确匹配，再退到唯一的包含匹配。
 func matchLibraryBook(title, author string) *Book {
-	needle := normalizeTitle(title)
-	if needle == "" {
-		return nil
-	}
 	books, err := listBooks()
 	if err != nil {
+		return nil
+	}
+	return matchLibraryBookIn(books, title, author)
+}
+
+func matchLibraryBookIn(books []Book, title, author string) *Book {
+	needle := normalizeTitle(title)
+	if needle == "" {
 		return nil
 	}
 	exact := make([]Book, 0, 2)
@@ -391,12 +417,16 @@ func matchLibraryBook(title, author string) *Book {
 // locateQuote 在书的章节正文里找这条划线，找到就记下章节和字节偏移。
 // 找不到位置不影响导入，卡片仍然会生成，只是没有「跳回原文」的位置。
 func locateQuote(bookID, quote string) *BookLocation {
-	text := strings.TrimSpace(quote)
-	if text == "" {
-		return nil
-	}
 	chapters, err := allChapters(bookID)
 	if err != nil {
+		return nil
+	}
+	return locateQuoteIn(bookID, quote, chapters)
+}
+
+func locateQuoteIn(bookID, quote string, chapters []ChapterRangeRow) *BookLocation {
+	text := strings.TrimSpace(quote)
+	if text == "" {
 		return nil
 	}
 	probes := []string{text}

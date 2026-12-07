@@ -29,7 +29,11 @@ interface AgentCandidate {
 const normalizeCommand = (command: string) => command.trim().replace(/\s+/g, " ");
 
 // Pi 和 Codex 直接用自己的 CLI，每次提问启动一次，没有常驻进程。
-const isNativeCommand = (command: string) => /^(pi|codex)(\s|$)/.test(command.trim());
+const isNativeCommand = (command: string) => {
+  const bin = command.trim().split(/\s+/)[0] ?? "";
+  const base = bin.split(/[/\\]/).pop() ?? "";
+  return base === "pi" || base === "codex";
+};
 
 export default function SettingsPanel({ open, onClose }: Props) {
   const [engine, setEngine] = useState("acp");
@@ -72,7 +76,10 @@ export default function SettingsPanel({ open, onClose }: Props) {
 
   const refreshImages = useCallback(async () => {
     try {
-      setImgStatus(await Images.status());
+      const status = await Images.status();
+      setImgStatus(status);
+      setImgModel(status.model);
+      setImgBaseUrl(status.baseUrl);
     } catch (err) {
       setImgError(`读取图片设置失败：${errorText(err)}`);
     }
@@ -159,6 +166,11 @@ export default function SettingsPanel({ open, onClose }: Props) {
     setError("");
     setNotice("");
     try {
+      // 先保存当前输入框中的命令，保证「检测」测的是用户刚编辑的内容。
+      const cmd = agentCommand.trim();
+      if (cmd) {
+        await Ai.setConfig(model.trim(), baseUrl.trim(), "acp", cmd);
+      }
       const result = await Ai.testAgent();
       if (result.ok) {
         setNotice(`已连上外部 Agent${result.name ? `：${result.name}` : ""}。`);
@@ -260,7 +272,7 @@ export default function SettingsPanel({ open, onClose }: Props) {
         onClick={onClose}
         aria-hidden
       />
-      <aside className={`drawer settings-drawer ${open ? "is-open" : ""}`} aria-hidden={!open}>
+      <aside className={`drawer settings-drawer ${open ? "is-open" : ""}`} aria-hidden={!open} inert={!open}>
         <header className="drawer-head">
           <div>
             <h2>设置</h2>

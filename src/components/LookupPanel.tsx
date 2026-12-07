@@ -62,6 +62,8 @@ export default function LookupPanel({ request, onClose }: Props) {
       });
     return () => {
       cancelled = true;
+      if (turnRef.current === turnId) turnRef.current = "";
+      void Ai.cancel(turnId).catch(() => {});
     };
   }, [request]);
 

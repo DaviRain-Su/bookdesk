@@ -41,9 +41,6 @@ func cardBelongsToBook(card Card, bookID string) bool {
 // 别的书的卡片不会进来。和某条划线原文相同的卡片不另起一条，笔记挂到划线上。
 // 没有对应划线的摘录卡仍然单独列出。
 func collectShareItems(book Book, highlights []Highlight, cards []Card) []BookShareItem {
-	type noteBag struct {
-		text string
-	}
 	notesByQuote := map[string][]string{}
 	var loose []Card
 	for _, card := range cards {

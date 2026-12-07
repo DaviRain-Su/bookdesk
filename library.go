@@ -64,6 +64,11 @@ func (Library) ImportPaths(ctx context.Context, paths []string) (ImportResult, e
 	return importPaths(ctx, paths)
 }
 
+// TakePendingOpenFiles 取出冷启动阶段在前端挂载前收到的打开文件路径，并标记前端已就绪。
+func (Library) TakePendingOpenFiles(ctx context.Context) ([]string, error) {
+	return takePendingOpenFiles(), nil
+}
+
 func importPaths(ctx context.Context, paths []string) (ImportResult, error) {
 	return importPathsFor(mygo.CallerWindow(ctx), paths)
 }
@@ -106,18 +111,29 @@ func importFolderFor(win *mygo.Window, dir string) (ImportFolderResult, error) {
 	total := int64(len(files))
 	for i, path := range files {
 		emitProgress(win, int64(i), total, baseName(path))
-		book, err := importOne(path)
+		info, err := os.Stat(path)
 		if err != nil {
 			result.Errors = append(result.Errors, ImportError{Path: path, Message: importErrorMessage(err)})
 			continue
 		}
-		if existing[bookDedupKey(book.Title, book.Author, epubFileSize(book))] {
-			// 书架里已经有一本同名同作者、大小也一样的书：把刚导入的副本删掉。
-			discardImportedBook(book)
-			result.Skipped++
+		parsed, err := parseEpub(path)
+		if err != nil {
+			result.Errors = append(result.Errors, ImportError{Path: path, Message: importErrorMessage(err)})
 			continue
 		}
-		existing[bookDedupKey(book.Title, book.Author, epubFileSize(book))] = true
+		dedupKey := bookDedupKey(parsed.Title, parsed.Author, info.Size())
+		if existing[dedupKey] {
+			// 书架里已经有一本同名同作者、大小也一样的书：直接跳过，不再落盘和建索引。
+			result.Skipped++
+			emitProgress(win, int64(i+1), total, parsed.Title)
+			continue
+		}
+		book, err := saveParsedBook(path, parsed)
+		if err != nil {
+			result.Errors = append(result.Errors, ImportError{Path: path, Message: importErrorMessage(err)})
+			continue
+		}
+		existing[dedupKey] = true
 		result.Books = append(result.Books, book)
 		emitProgress(win, int64(i+1), total, book.Title)
 	}
@@ -136,7 +152,11 @@ func collectEpubFiles(root string) ([]string, error) {
 	files := make([]string, 0, 16)
 	err = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return walkErr
+			// 无权限或损坏的子目录直接跳过，不要中止整批导入。
+			if path == root {
+				return walkErr
+			}
+			return nil
 		}
 		name := entry.Name()
 		if entry.IsDir() {
@@ -192,21 +212,6 @@ func bookDedupKey(title string, author *string, size int64) string {
 	return fmt.Sprintf("%s\x00%s\x00%d", normalizeTitle(title), authorKey, size)
 }
 
-// discardImportedBook 只删刚导入、还没有划线或卡片的书。
-func discardImportedBook(book Book) {
-	d, err := db()
-	if err != nil {
-		return
-	}
-	ctx := context.Background()
-	_, _ = d.Execute(ctx, "DELETE FROM book_text WHERE book_id = ?", book.ID)
-	if ftsReady {
-		_, _ = d.Execute(ctx, "DELETE FROM book_text_fts WHERE book_id = ?", book.ID)
-	}
-	_, _ = d.Execute(ctx, "DELETE FROM books WHERE id = ?", book.ID)
-	_ = os.RemoveAll(filepath.Join(booksDir, book.ID))
-}
-
 func importPathsFor(win *mygo.Window, paths []string) (ImportResult, error) {
 	books := make([]Book, 0, len(paths))
 	errs := make([]ImportError, 0)
@@ -248,7 +253,14 @@ func importOne(path string) (Book, error) {
 	if extensionLower(path) != ".epub" {
 		return Book{}, errNotEpub
 	}
+	parsed, err := parseEpub(path)
+	if err != nil {
+		return Book{}, err
+	}
+	return saveParsedBook(path, parsed)
+}
 
+func saveParsedBook(path string, parsed *epubParsed) (Book, error) {
 	id := newID("book")
 	bookDir := filepath.Join(booksDir, id)
 	if err := ensureDir(bookDir); err != nil {
@@ -263,11 +275,6 @@ func importOne(path string) (Book, error) {
 
 	destEpub := filepath.Join(bookDir, "book.epub")
 	if err := copyFile(path, destEpub); err != nil {
-		return Book{}, err
-	}
-
-	parsed, err := parseEpub(destEpub)
-	if err != nil {
 		return Book{}, err
 	}
 
@@ -427,15 +434,21 @@ func mimeFor(relPath string) string {
 	return "image/jpeg"
 }
 
-func respondFile(w http.ResponseWriter, relPath string) {
-	data, err := readFileLimit(filepath.Join(userDataDir, relPath), 256*1024*1024)
+func respondFile(w http.ResponseWriter, r *http.Request, relPath string) {
+	f, err := os.Open(filepath.Join(userDataDir, relPath))
 	if err != nil {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() || info.Size() > 256*1024*1024 {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
 	w.Header().Set("Content-Type", mimeFor(relPath))
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
-	_, _ = w.Write(data)
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	http.ServeContent(w, r, filepath.Base(relPath), info.ModTime(), f)
 }
 
 func handleBooksProtocol(w http.ResponseWriter, r *http.Request) {
@@ -448,7 +461,7 @@ func handleBooksProtocol(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "book not found", http.StatusNotFound)
 			return
 		}
-		respondFile(w, book.EpubRelPath)
+		respondFile(w, r, book.EpubRelPath)
 	case strings.HasPrefix(p, "/cover/"):
 		id := strings.TrimPrefix(p, "/cover/")
 		book, err := getBook(id)
@@ -460,14 +473,14 @@ func handleBooksProtocol(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "no cover", http.StatusNotFound)
 			return
 		}
-		respondFile(w, *book.CoverRelPath)
+		respondFile(w, r, *book.CoverRelPath)
 	case strings.HasPrefix(p, "/image/"):
 		name := strings.TrimPrefix(p, "/image/")
 		if strings.Contains(name, "/") || name == "" {
 			http.Error(w, "bad path", http.StatusBadRequest)
 			return
 		}
-		respondFile(w, "images/"+name)
+		respondFile(w, r, "images/"+name)
 	default:
 		http.Error(w, "not found", http.StatusNotFound)
 	}

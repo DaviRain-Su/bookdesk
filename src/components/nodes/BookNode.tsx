@@ -35,8 +35,8 @@ export default function BookNode({ id, data, selected }: NodeProps) {
   </BookCard>;
 }
 
-export function BookCard({ id, data: d, selected, children, readingOwner }: {
-  id: string; data: BookNodeData; selected?: boolean; children?: ReactNode; readingOwner?: "dock";
+export function BookCard({ id, data: d, selected, children }: {
+  id: string; data: BookNodeData; selected?: boolean; children?: ReactNode;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
 
@@ -80,7 +80,7 @@ export function BookCard({ id, data: d, selected, children, readingOwner }: {
   };
 
   return (
-    <article className={`card book-card ${selected ? "is-selected" : ""}`} data-reading-owner={readingOwner}>
+    <article className={`card book-card ${selected ? "is-selected" : ""}`}>
       <header className="book-header">
         <div
           className="book-heading"
@@ -166,6 +166,8 @@ export function BookCard({ id, data: d, selected, children, readingOwner }: {
         {tocOpen ? (
           <TocPopover
             toc={reader.toc}
+            currentHref={reader.currentHref}
+            onClose={() => setTocOpen(false)}
             onJump={(href) => {
               setTocOpen(false);
               reader.jumpTo(href);

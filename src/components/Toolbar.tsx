@@ -5,7 +5,6 @@ import {
   Image as ImageIcon,
   Library,
   Maximize2,
-  Minus,
   MousePointer2,
   Plus,
   Sparkles,
@@ -14,7 +13,7 @@ import {
   Type,
 } from "lucide-react";
 
-export type Tool = "select" | "pan" | "connect" | "text" | "image" | "divider";
+export type Tool = "select" | "pan" | "connect" | "text" | "image";
 
 interface Props {
   tool: Tool;
@@ -26,7 +25,6 @@ interface Props {
   onFitView: () => void;
   onCreateBoard: () => void;
   onGenerateImage: () => void;
-  onOpenCanvasLab?: () => void;
 }
 
 const tools: { id: Tool; label: string; icon: typeof Hand }[] = [
@@ -35,7 +33,6 @@ const tools: { id: Tool; label: string; icon: typeof Hand }[] = [
   { id: "connect", label: "连线", icon: Spline },
   { id: "text", label: "文本卡片", icon: Type },
   { id: "image", label: "图片卡片", icon: ImageIcon },
-  { id: "divider", label: "分隔线", icon: Minus },
 ];
 
 export default function Toolbar({
@@ -48,7 +45,6 @@ export default function Toolbar({
   onFitView,
   onCreateBoard,
   onGenerateImage,
-  onOpenCanvasLab,
 }: Props) {
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
@@ -102,10 +98,6 @@ export default function Toolbar({
         </button>
         {moreOpen ? (
           <div className="tool-more-menu" role="menu">
-            {onOpenCanvasLab ? <button role="menuitem" onClick={() => run(onOpenCanvasLab)}>
-              <SquarePlus size={15} />
-              白板实验
-            </button> : null}
             <button role="menuitem" onClick={() => run(onAddBook)}>
               <BookPlus size={15} />
               添加书籍…

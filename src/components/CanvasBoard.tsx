@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, type Ref } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -28,11 +28,8 @@ import type { BookLocation } from "../types";
 import { serializeEdges, serializeNodes, type BoardMeta } from "../lib/board";
 import { REVEAL_EVENT, type RevealTarget } from "../lib/reveal";
 import { createAutosave, flushOnLeave } from "../lib/autosave";
-import type { LegacyCanvasSnapshot } from "../lib/canvasLab";
 import { isBoardDeleted } from "../lib/boardLifecycle";
 export { markBoardDeleted, restoreBoardSaving } from "../lib/boardLifecycle";
-
-export interface CanvasBoardHandle { capture: () => Promise<LegacyCanvasSnapshot> }
 
 const nodeTypes = {
   book: BookNode,
@@ -66,7 +63,6 @@ function ZoomBar() {
 }
 
 interface Props {
-  controllerRef?: Ref<CanvasBoardHandle>;
   tool: Tool;
   board: BoardMeta;
   initialNodes: Node[];
@@ -84,7 +80,13 @@ function nodeSize(node: Node): { width: number; height: number } {
     (node.style as { width?: number } | undefined)?.width ?? (node.type === "book" ? 640 : 320),
   );
   const height =
-    node.type === "book" ? 640 : node.type === "text" ? 240 : node.type === "character" ? 210 : 260;
+    node.type === "book"
+      ? 640
+      : node.type === "text"
+        ? 240
+        : node.type === "character"
+          ? 210
+          : 260;
   return { width, height };
 }
 
@@ -112,7 +114,6 @@ function findFreePosition(
 }
 
 function BoardCanvas({
-  controllerRef,
   tool,
   board,
   initialNodes,
@@ -126,7 +127,7 @@ function BoardCanvas({
 }: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(initialEdges);
-  const { screenToFlowPosition, setCenter, fitView, getViewport, deleteElements } = useReactFlow();
+  const { screenToFlowPosition, setCenter, fitView, deleteElements } = useReactFlow();
 
   useEffect(() => {
     const handler = () => {
@@ -142,18 +143,19 @@ function BoardCanvas({
   edgesRef.current = edges;
   const viewportRef = useRef<Viewport>(initialViewport);
   const hydrated = useRef(false);
+  const lastSerializedRef = useRef({
+    nodes: serializeNodes(initialNodes),
+    edges: serializeEdges(initialEdges),
+  });
   const lastBookIds = useRef("");
-  const saveFailed = useRef(false);
 
   const autosave = useMemo(
     () => createAutosave(
       async (value: Parameters<typeof Board.save>[0]) => {
         if (isBoardDeleted(value.id)) return;
         await Board.save(value);
-        saveFailed.current = false;
       },
       () => {
-        saveFailed.current = true;
         onSaveError("画布未能保存，改动暂留在当前窗口；请稍后重试。");
       },
       500,
@@ -178,22 +180,20 @@ function BoardCanvas({
     void autosave.flush();
   }, [autosave, scheduleSave]);
 
-  useImperativeHandle(controllerRef, () => ({
-    async capture() {
-      if (isBoardDeleted(board.id)) throw new Error("原画布已删除。");
-      viewportRef.current = getViewport();
-      scheduleSave();
-      await autosave.flush();
-      if (saveFailed.current) throw new Error("请先成功保存原画布，再打开白板实验。");
-      return structuredClone({ nodes: nodesRef.current, edges: edgesRef.current, viewport: viewportRef.current });
-    },
-  }), [autosave, board.id, getViewport, scheduleSave]);
-
   useEffect(() => {
     if (!hydrated.current) {
       hydrated.current = true;
       return;
     }
+    const nextNodes = serializeNodes(nodes);
+    const nextEdges = serializeEdges(edges);
+    if (
+      nextNodes === lastSerializedRef.current.nodes &&
+      nextEdges === lastSerializedRef.current.edges
+    ) {
+      return;
+    }
+    lastSerializedRef.current = { nodes: nextNodes, edges: nextEdges };
     scheduleSave();
   }, [nodes, edges, scheduleSave]);
 
@@ -384,8 +384,9 @@ function BoardCanvas({
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.shiftKey) return;
+      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
       if (event.key.toLowerCase() !== "f") return;
+      if (document.querySelector(".reader-overlay")) return;
       event.preventDefault();
       const books = nodesRef.current.filter((n) => n.type === "book");
       const target = books.find((n) => n.selected) ?? books[0];
@@ -647,7 +648,12 @@ function BoardCanvas({
       if (!detail?.nodeId || !detail.patch) return;
       const node = nodesRef.current.find((n) => n.id === detail.nodeId);
       if (!node) return;
-      const next: Node = { ...node, data: { ...node.data, ...detail.patch } };
+      const patch = { ...detail.patch };
+      if (node.type === "image" && typeof patch.imageRelPath === "string" && typeof patch.src !== "string") {
+        const name = patch.imageRelPath.split("/").pop() ?? "";
+        if (name) patch.src = `books://localhost/image/${name}`;
+      }
+      const next: Node = { ...node, data: { ...node.data, ...patch } };
       setNodes((nds) => nds.map((n) => (n.id === detail.nodeId ? next : n)));
       persistNode(next);
     };

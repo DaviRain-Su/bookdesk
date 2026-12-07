@@ -9,6 +9,7 @@ import {
   MIN_FONT_SIZE,
   MIN_LINE_HEIGHT,
   READER_THEMES,
+  activeColumnWidthOption,
   clampFontSize,
   clampLineHeight,
   looksLikeClassic,
@@ -33,6 +34,7 @@ export default function ReaderSettingsPanel({
   onClose,
 }: Props) {
   const classic = looksLikeClassic(bookTitle);
+  const activeWidth = activeColumnWidthOption(settings.columnWidth);
   const [fonts, setFonts] = useState<FontCandidate[]>([]);
 
   // 本机枚举一次就缓存在 Go 侧；拿不到字体列表时只显示默认选项。
@@ -91,6 +93,15 @@ export default function ReaderSettingsPanel({
               title="本机装了中文的字体"
             >
               <option value="">默认（宋体）</option>
+              {settings.fontFamily &&
+              !fonts.some((font) => font.family === settings.fontFamily) ? (
+                <option
+                  value={settings.fontFamily}
+                  style={{ fontFamily: `"${settings.fontFamily}", serif` }}
+                >
+                  {settings.fontFamily}
+                </option>
+              ) : null}
               {fonts.map((font) => (
                 <option
                   key={font.family}
@@ -151,7 +162,7 @@ export default function ReaderSettingsPanel({
               {COLUMN_WIDTH_OPTIONS.map((option) => (
                 <button
                   key={option.value}
-                  className={settings.columnWidth === option.value ? "is-active" : ""}
+                  className={activeWidth === option.value ? "is-active" : ""}
                   onClick={() => onChange({ columnWidth: option.value })}
                 >
                   {option.label}

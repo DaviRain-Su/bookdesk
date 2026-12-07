@@ -39,7 +39,7 @@ export default function LibraryDrawer({
         onClick={onClose}
         aria-hidden
       />
-      <aside className={`drawer ${open ? "is-open" : ""}`} aria-hidden={!open}>
+      <aside className={`drawer ${open ? "is-open" : ""}`} aria-hidden={!open} inert={!open}>
         <header className="drawer-head">
           <div>
             <h2>书架</h2>

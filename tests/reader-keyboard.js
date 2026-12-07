@@ -66,6 +66,7 @@ const cardProps = {
   hasStoredViewport: true, hasBooks: true,
   onAddBook() {}, onOpenLibrary() {}, onSaveError(message) { throw new Error(message); },
 };
+let readerCloseCount = 0;
 function Scene({ fullscreen = false }) {
   return React.createElement("div", { className: "app" },
     React.createElement("div", { className: "app-body", style: { position: "relative" } },
@@ -73,7 +74,8 @@ function Scene({ fullscreen = false }) {
       fullscreen ? React.createElement(ReaderView, {
         book: { id: "book-a", title: "翻页测试", author: null },
         settings: DEFAULT_READER_SETTINGS, initialCfi: null, initialSpineIndex: 0,
-        initialPercent: 0, initialReveal: null, onSettingsChange() {}, onClose() {},
+        initialPercent: 0, initialReveal: null, onSettingsChange() {},
+        onClose() { readerCloseCount += 1; },
         onProgress(progress) { positions.set("reader", progress.cfi); },
         onOpenExcerpts() {}, onOpenSearch() {},
       }) : null,
@@ -106,6 +108,8 @@ async function check(name, run) {
 render(false);
 await until(() => document.querySelectorAll(".book-card .page-button:not(:disabled)").length === 4, "两本真实 EPUB 就绪");
 await frame();
+// 初始 relocated 事件可能比按钮可用晚到；不等它，第一个 changed() 会把初始上报误当翻页。
+await until(() => positions.has("book-a") && positions.has("book-b"), "初始阅读位置已上报");
 
 await check("点过翻页按钮后方向键继续翻页，且每次只翻一页", async () => {
   const start = positions.get("book-a");
@@ -184,6 +188,28 @@ await check("设置和对话面板打开时不会误翻页", async () => {
   document.body.append(drawer);
   assert(!key(pageDoc(overlay).body, "ArrowRight"), "对话打开时书页仍翻页");
   drawer.remove();
+});
+
+await check("书页 iframe 内按 Escape 依次关闭阅读设置并退出阅读，⌘F 只打开全屏书内搜索", async () => {
+  const overlay = document.querySelector(".reader-overlay");
+  const button = overlay.querySelector('[title="阅读设置"]');
+  readerCloseCount = 0;
+
+  flushSync(() => button.click());
+  assert(overlay.querySelector(".reader-settings"), "阅读设置未打开");
+  assert(key(pageDoc(overlay).body, "Escape"), "书页内 Escape 未透传给阅读设置");
+  await until(() => !overlay.querySelector(".reader-settings"), "Escape 关闭阅读设置");
+  assert(readerCloseCount === 0, "关闭阅读设置时误退出了阅读器");
+
+  assert(key(pageDoc(overlay).body, "f", { metaKey: true }), "书页内 ⌘F 未透传给全屏书内搜索");
+  await until(() => overlay.querySelector(".find-popover"), "⌘F 打开全屏书内搜索");
+  assert(!document.querySelector(".book-card .find-popover"), "全屏阅读时 ⌘F 误打开了后台书卡搜索");
+  assert(key(pageDoc(overlay).body, "Escape"), "书页内 Escape 未关闭书内搜索");
+  await until(() => !overlay.querySelector(".find-popover"), "Escape 关闭书内搜索");
+  assert(readerCloseCount === 0, "关闭书内搜索时误退出了阅读器");
+
+  assert(key(pageDoc(overlay).body, "Escape"), "书页内 Escape 未退出全屏阅读");
+  assert(readerCloseCount === 1, "书页内 Escape 没有触发退出阅读");
 });
 
 flushSync(() => root.unmount());

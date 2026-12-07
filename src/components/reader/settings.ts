@@ -54,7 +54,7 @@ export const DEFAULT_READER_SETTINGS: ReadingSettings = {
   theme: "paper",
   fontSize: 17,
   lineHeight: 1.95,
-  columnWidth: 780,
+  columnWidth: 960,
   vertical: false,
   convert: "none",
   zen: false,
@@ -74,11 +74,58 @@ export function readerFontFamily(settings: ReadingSettings): string {
   return `"${family}", "Songti SC", "STSong", serif`;
 }
 
+export const FULL_COLUMN_WIDTH = 1600;
+
 export const COLUMN_WIDTH_OPTIONS = [
-  { value: 620, label: "窄" },
-  { value: 780, label: "中" },
-  { value: 940, label: "宽" },
+  { value: 760, label: "窄" },
+  { value: 960, label: "适中" },
+  { value: 1200, label: "宽" },
+  { value: FULL_COLUMN_WIDTH, label: "铺满" },
 ] as const;
+
+export function isFullColumnWidth(columnWidth: number): boolean {
+  return columnWidth >= FULL_COLUMN_WIDTH;
+}
+
+/** 兼容旧版保存的栏宽值（如 620/780/940），高亮最接近的档位。 */
+export function activeColumnWidthOption(columnWidth: number): number {
+  if (isFullColumnWidth(columnWidth)) return FULL_COLUMN_WIDTH;
+  let best: number = COLUMN_WIDTH_OPTIONS[0].value;
+  let bestDist = Math.abs(columnWidth - best);
+  for (const option of COLUMN_WIDTH_OPTIONS) {
+    const dist = Math.abs(columnWidth - option.value);
+    if (dist < bestDist) {
+      best = option.value;
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
+/** 计算全屏书页容器宽度；铺满模式直接占满可用空间，双页按舒适比例展开。 */
+export function resolveReaderPageWidth(columnWidth: number, spread: boolean): string {
+  if (isFullColumnWidth(columnWidth)) return "100%";
+  const width = spread ? Math.round(columnWidth * 1.45) : Math.round(columnWidth);
+  return `min(${width}px, 100%)`;
+}
+
+export function normalizeHrefPath(href: string): string {
+  const base = (href.split("#")[0] ?? "").trim();
+  if (!base) return "";
+  try {
+    return decodeURIComponent(base).replace(/^\.\//, "");
+  } catch {
+    return base.replace(/^\.\//, "");
+  }
+}
+
+export function hrefMatches(a: string, b: string): boolean {
+  const ka = normalizeHrefPath(a);
+  const kb = normalizeHrefPath(b);
+  if (!ka || !kb) return false;
+  if (ka === kb) return true;
+  return ka.endsWith(`/${kb}`) || kb.endsWith(`/${ka}`);
+}
 
 export const MIN_FONT_SIZE = 14;
 export const MAX_FONT_SIZE = 24;

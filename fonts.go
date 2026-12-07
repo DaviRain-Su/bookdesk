@@ -1,3 +1,5 @@
+//go:build darwin
+
 package main
 
 // fonts.go 用 CoreText 列出本机支持中文的字体家族，给阅读设置的字体下拉用。

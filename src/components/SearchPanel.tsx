@@ -22,7 +22,11 @@ export default function SearchPanel({ open, books, onClose, onOpenHit }: Props) 
 
   useEffect(() => {
     if (!open) return;
-    const timer = window.setTimeout(() => inputRef.current?.focus(), 200);
+    const timer = window.setTimeout(() => {
+      if (!inputRef.current?.closest('[inert], [aria-hidden="true"]')) {
+        inputRef.current?.focus({ preventScroll: true });
+      }
+    }, 200);
     return () => window.clearTimeout(timer);
   }, [open]);
 
@@ -81,7 +85,7 @@ export default function SearchPanel({ open, books, onClose, onOpenHit }: Props) 
   return (
     <>
       <div className={`drawer-backdrop ${open ? "is-open" : ""}`} onClick={onClose} aria-hidden />
-      <aside className={`drawer search-drawer ${open ? "is-open" : ""}`} aria-hidden={!open}>
+      <aside className={`drawer search-drawer ${open ? "is-open" : ""}`} aria-hidden={!open} inert={!open}>
         <header className="drawer-head">
           <div>
             <h2>跨书搜索</h2>

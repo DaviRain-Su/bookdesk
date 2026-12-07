@@ -39,6 +39,7 @@ window.mygo = {
       case "Ai.Cancel": return;
       case "Ai.WarmUp": return;
       case "Library.List": return [{ id: "test-book", title: "回归测试书", author: null, coverRelPath: null, collection: null }];
+      case "Library.TakePendingOpenFiles": return [];
       case "Library.EpubURL": return new Promise(() => {});
       case "Notes.ListHighlights":
       case "Notes.ListCards":
@@ -254,6 +255,46 @@ await check("阅读设置和进度在卸载前保存最后一次改动", async (
   assert(matching("Reading.SaveSettings").at(-1)?.args[0].fontSize === DEFAULT_READER_SETTINGS.fontSize + 1, "最后一次设置被丢弃");
   assert(matching("Reading.SaveProgress").at(-1)?.args[0].cfi === "last", "最后一次进度被丢弃");
   root = createRoot(document.getElementById("root"));
+});
+
+await check("从书架打开单本书阅读时关闭的抽屉不可聚焦且不会滚出设置面板", async () => {
+  await mountApp();
+  const drawers = [...document.querySelectorAll(".drawer")];
+  assert(drawers.length >= 6, "未渲染预期抽屉");
+  for (const drawer of drawers) {
+    assert(drawer.inert === true, "关闭的抽屉未设置 inert");
+    assert(getComputedStyle(drawer).visibility === "hidden", "关闭的抽屉仍保持可见");
+  }
+  assert(document.documentElement.scrollWidth <= window.innerWidth, "存在横向溢出");
+
+  clicked('button[title="书架"]');
+  const libraryDrawer = document.querySelector(".drawer.is-open");
+  assert(libraryDrawer && !libraryDrawer.inert, "打开的书架抽屉不可交互");
+  assert(getComputedStyle(libraryDrawer).visibility === "visible", "打开的书架抽屉不可见");
+
+  const openBookButton = libraryDrawer.querySelector(".library-open");
+  assert(openBookButton, "找不到书架里的书");
+  openBookButton.focus();
+  clicked(".library-open");
+  await until(() => document.querySelector(".reader-overlay"), "进入全屏阅读");
+  await frame();
+
+  const deskLayer = document.querySelector(".desk-layer");
+  assert(deskLayer?.inert === true && deskLayer.getAttribute("aria-hidden") === "true", "全屏阅读时底层画布未 inert");
+  const settingsDrawer = document.querySelector(".settings-drawer");
+  assert(settingsDrawer && !settingsDrawer.classList.contains("is-open"), "打开书时错误弹出了设置面板");
+  assert(settingsDrawer.inert === true, "未打开的设置面板缺少 inert");
+  assert(window.scrollX === 0 && document.documentElement.scrollLeft === 0, "根视口发生横向滚动");
+  assert(document.documentElement.scrollWidth <= window.innerWidth, "阅读时根视口出现横向溢出");
+
+  const backButton = document.querySelector(".reader-back");
+  assert(backButton, "找不到返回书桌按钮");
+  const backRect = backButton.getBoundingClientRect();
+  assert(backRect.left >= 0 && backRect.right <= window.innerWidth, "返回书桌按钮被滚出视口");
+
+  clicked(".reader-back");
+  await until(() => !document.querySelector(".reader-overlay"), "点击书桌按钮退出全屏阅读");
+  assert(deskLayer.inert === false, "退出阅读后底层画布未恢复交互");
 });
 
 reset();

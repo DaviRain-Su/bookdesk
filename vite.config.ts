@@ -3,8 +3,23 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig({
   plugins: [react()],
-  // 保留 ?url 资源导入，避免依赖预打包把翻译 JSON 当成对象。
-  optimizeDeps: { exclude: ["@tldraw/assets"] },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (id.includes("epubjs") || id.includes("jszip")) return "epub";
+          if (id.includes("@xyflow") || id.includes("d3-") || id.includes("zustand")) {
+            return "xyflow";
+          }
+          if (id.includes("lucide-react")) return "icons";
+          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) {
+            return "react";
+          }
+        },
+      },
+    },
+  },
   server: {
     // The app loads this address during `mygo dev` (devUrl in mygo.json).
     port: 5173,

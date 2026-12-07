@@ -6,7 +6,6 @@ interface Props {
   open: boolean;
   onClose: () => void;
   boardId?: string;
-  workspaceKey?: string;
 }
 
 function errorText(err: unknown): string {
@@ -30,7 +29,7 @@ const QUALITY_OPTIONS = [
  * AI 生成图片：输入一句话，用 OpenAI 的 GPT Image 画一张，
  * 存进本机 images/ 目录后自动落成画布上的图片卡。生成可能要一两分钟。
  */
-export default function ImageGenPanel({ open, onClose, boardId, workspaceKey }: Props) {
+export default function ImageGenPanel({ open, onClose, boardId }: Props) {
   const [prompt, setPrompt] = useState("");
   const [size, setSize] = useState<string>("1024x1024");
   const [quality, setQuality] = useState<string>("medium");
@@ -38,7 +37,6 @@ export default function ImageGenPanel({ open, onClose, boardId, workspaceKey }: 
   const [error, setError] = useState("");
   const [pendingImage, setPendingImage] = useState<string | null>(null);
   const boardRef = useRef(boardId); boardRef.current = boardId;
-  const workspaceRef = useRef(workspaceKey); workspaceRef.current = workspaceKey;
   const closeRef = useRef(onClose); closeRef.current = onClose;
   const generating = useRef(false);
 
@@ -52,7 +50,6 @@ export default function ImageGenPanel({ open, onClose, boardId, workspaceKey }: 
     if (generating.current || !prompt.trim()) return;
     generating.current = true;
     const targetBoard = boardRef.current;
-    const targetWorkspace = workspaceRef.current;
     setError("");
     setLoading(true);
     try {
@@ -61,7 +58,7 @@ export default function ImageGenPanel({ open, onClose, boardId, workspaceKey }: 
         size,
         quality,
       });
-      if (targetBoard !== boardRef.current || targetWorkspace !== workspaceRef.current) {
+      if (targetBoard !== boardRef.current) {
         setPendingImage(result.relPath);
         setPrompt("");
         return;
@@ -80,7 +77,7 @@ export default function ImageGenPanel({ open, onClose, boardId, workspaceKey }: 
   };
 
   return (
-    <div className={`imagegen-panel ${open ? "" : "is-hidden"}`} aria-hidden={!open}>
+    <div className={`imagegen-panel ${open ? "" : "is-hidden"}`} aria-hidden={!open} inert={!open}>
       <header className="lookup-head">
         <div className="lookup-title">
           <Sparkles size={14} />

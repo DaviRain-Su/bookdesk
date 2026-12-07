@@ -46,13 +46,13 @@ func runSearch(qRaw string, bookID *string) ([]SearchHit, error) {
 		title := titles[ch.BookID]
 		pos := 0
 		chapterHits := 0
-		for chapterHits < maxHitsPerChapter && len(hits) < maxHits {
-			rel := indexOfIgnoreCase(ch.Text[pos:], q)
-			if rel < 0 {
+		for chapterHits < maxHitsPerChapter && count+chapterHits < maxHitsPerBook && len(hits) < maxHits {
+			relStart, relEnd, ok := indexRangeIgnoreCase(ch.Text[pos:], q)
+			if !ok {
 				break
 			}
-			matchStart := pos + rel
-			matchEnd := matchStart + len(q)
+			matchStart := pos + relStart
+			matchEnd := pos + relEnd
 			rawStart := 0
 			if matchStart > contextBytes {
 				rawStart = matchStart - contextBytes

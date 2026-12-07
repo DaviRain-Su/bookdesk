@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { MessageCircle, X } from "lucide-react";
 import { Library } from "../../mygo";
@@ -22,13 +22,11 @@ function deleteNode(nodeId: string) {
   window.dispatchEvent(new CustomEvent("bookdesk:delete-node", { detail: { nodeId } }));
 }
 
-function openChat(data: CharacterNodeData, sessionKey?: string) {
+function openChat(data: CharacterNodeData) {
   window.dispatchEvent(
     new CustomEvent("bookdesk:open-chat", {
       detail: {
-        characterId: sessionKey ? null : typeof data.characterId === "string" ? data.characterId : null,
-        sessionKey,
-        isCopy: !!sessionKey,
+        characterId: typeof data.characterId === "string" ? data.characterId : null,
         bookId: data.bookId ?? "",
         name: data.name ?? "",
         description: typeof data.description === "string" ? data.description : "",
@@ -44,20 +42,12 @@ export default function CharacterNode({ id, data, selected }: NodeProps) {
   </CharacterCard>;
 }
 
-export function CharacterCard({ id, data: d, selected, children, editing: controlledEditing, onEditingChange, sessionKey, onPickAvatar }: {
-  id: string; data: CharacterNodeData; selected?: boolean; children?: ReactNode; sessionKey?: string;
-  editing?: boolean; onEditingChange?: (editing: boolean) => void;
-  onPickAvatar?: () => void;
+export function CharacterCard({ id, data: d, selected, children }: {
+  id: string; data: CharacterNodeData; selected?: boolean; children?: ReactNode;
 }) {
-  const [localEditing, setLocalEditing] = useState(false);
-  const editing = controlledEditing ?? localEditing;
-  const setEditing = (value: boolean) => { setLocalEditing(value); onEditingChange?.(value); };
+  const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  useEffect(() => {
-    if (controlledEditing) { setName(d.name ?? ""); setDescription(d.description ?? ""); }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [controlledEditing]);
 
   const startEdit = () => {
     setName(d.name ?? "");
@@ -102,7 +92,6 @@ export function CharacterCard({ id, data: d, selected, children, editing: contro
           title="选择头像图片"
           onClick={(event) => {
             event.stopPropagation();
-            if (onPickAvatar) { onPickAvatar(); return; }
             void Library.pickImage()
               .then((relPath) => {
                 if (relPath) updateNode(id, { imageRelPath: relPath });
@@ -177,7 +166,7 @@ export function CharacterCard({ id, data: d, selected, children, editing: contro
           className="small-primary character-chat-button"
           onClick={(event) => {
             event.stopPropagation();
-            openChat(d, sessionKey);
+            openChat(d);
           }}
         >
           <MessageCircle size={14} />

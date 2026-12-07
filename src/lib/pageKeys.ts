@@ -25,6 +25,17 @@ export function pageTurnForKey(event: KeyboardEvent): PageTurn | null {
   return null;
 }
 
+export function shouldForwardAppKey(event: KeyboardEvent): boolean {
+  if (event.defaultPrevented || event.isComposing || event.altKey) return false;
+  if (event.key === "Escape" && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+    return true;
+  }
+  if (!(event.metaKey || event.ctrlKey)) return false;
+  const key = event.key.toLowerCase();
+  if (event.shiftKey) return key === "d" || key === "r" || key === "f";
+  return key === "f";
+}
+
 export function bindPageKeys(
   host: HTMLElement,
   mode: "card" | "reader",
@@ -34,6 +45,28 @@ export function bindPageKeys(
   const doc = host.ownerDocument;
   const win = doc.defaultView;
   const handle = (event: KeyboardEvent, fromContents: boolean) => {
+    if (fromContents && shouldForwardAppKey(event)) {
+      if (host.closest('[inert], [aria-hidden="true"]')) return;
+      if (win) {
+        const KeyboardEventCtor = win.KeyboardEvent ?? KeyboardEvent;
+        const forwarded = new KeyboardEventCtor("keydown", {
+          key: event.key,
+          code: event.code,
+          metaKey: event.metaKey,
+          ctrlKey: event.ctrlKey,
+          shiftKey: event.shiftKey,
+          altKey: event.altKey,
+          repeat: event.repeat,
+          bubbles: true,
+          cancelable: true,
+        });
+        if (!win.dispatchEvent(forwarded) || forwarded.defaultPrevented) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }
+      return;
+    }
     const direction = pageTurnForKey(event);
     if (!direction || !isReady()) return;
     if (host.closest('[inert], [aria-hidden="true"]')) return;
@@ -48,8 +81,6 @@ export function bindPageKeys(
         const selected = doc.querySelectorAll(".book-card.is-selected");
         if (selected.length !== 1 || !selected[0]?.contains(host)) return;
         const target = elementFor(event.target);
-        if (selected[0].getAttribute("data-reading-owner") === "dock" &&
-          (!target || !selected[0].contains(target))) return;
         // 焦点在侧栏或其他卡片时，保留那里的操作。
         if (target && target !== doc.body && target !== doc.documentElement &&
           !selected[0].contains(target) &&

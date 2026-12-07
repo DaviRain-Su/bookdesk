@@ -4,6 +4,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/egoist/mygo"
 )
@@ -19,9 +20,32 @@ var (
 )
 
 var (
-	mainWindow      *mygo.Window
-	pendingOpenFile string
+	mainWindow            *mygo.Window
+	pendingOpenMu         sync.Mutex
+	pendingOpenFiles      []string
+	openFileListenerReady bool
+	quitCleanupOnce       sync.Once
 )
+
+func takePendingOpenFiles() []string {
+	pendingOpenMu.Lock()
+	defer pendingOpenMu.Unlock()
+	openFileListenerReady = true
+	if len(pendingOpenFiles) == 0 {
+		return []string{}
+	}
+	files := pendingOpenFiles
+	pendingOpenFiles = nil
+	return files
+}
+
+func cleanupSubprocesses() {
+	quitCleanupOnce.Do(func() {
+		nativeCancel("")
+		acpStop()
+		builtinCancel("")
+	})
+}
 
 func emitAcpUpdate(win *mygo.Window, turnID, kind, text string) {
 	if win == nil {
@@ -45,7 +69,13 @@ func migrateLegacyData() {
 	oldDB := filepath.Join(newDir, "reading-canvas.db")
 	newDB := filepath.Join(newDir, "bookdesk.db")
 	if !fileExists(newDB) && fileExists(oldDB) {
-		_ = os.Rename(oldDB, newDB)
+		if err := os.Rename(oldDB, newDB); err == nil {
+			for _, suffix := range []string{"-wal", "-shm"} {
+				if fileExists(oldDB + suffix) {
+					_ = os.Rename(oldDB+suffix, newDB+suffix)
+				}
+			}
+		}
 	}
 }
 
@@ -155,18 +185,6 @@ func onReady() {
 		BackgroundColor: "#f5f4f0",
 	})
 	mainWindow = win
-	win.OnFileDrop(func(e *mygo.FileDropEvent) {
-		if len(e.Paths) > 0 {
-			go func() {
-				_, _ = importPathsFor(win, e.Paths)
-			}()
-		}
-	})
-	if pendingOpenFile != "" {
-		path := pendingOpenFile
-		pendingOpenFile = ""
-		_ = openFileEvent.Emit(win, OpenFileEvent{Path: path})
-	}
 }
 
 func main() {
@@ -181,12 +199,21 @@ func main() {
 		if path == "" {
 			return
 		}
-		if mainWindow == nil {
-			pendingOpenFile = path
-			return
+		pendingOpenMu.Lock()
+		ready := openFileListenerReady && mainWindow != nil
+		win := mainWindow
+		if !ready {
+			pendingOpenFiles = append(pendingOpenFiles, path)
 		}
-		_ = openFileEvent.Emit(mainWindow, OpenFileEvent{Path: path})
+		pendingOpenMu.Unlock()
+		if ready {
+			_ = openFileEvent.Emit(win, OpenFileEvent{Path: path})
+		}
 	})
+	mygo.App.OnWillQuit(func(e *mygo.QuitEvent) {
+		cleanupSubprocesses()
+	})
+	mygo.App.OnQuit(cleanupSubprocesses)
 	mygo.App.WhenReady(onReady)
 
 	if err := mygo.App.Run(); err != nil {

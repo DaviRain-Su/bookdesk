@@ -393,18 +393,25 @@ func nativePrompt(
 	nativeRegister(run, turnID)
 	defer nativeUnregister(run, turnID)
 
-	go drainNativeStderr(stderr, run)
+	var ioWG sync.WaitGroup
+	ioWG.Add(2)
+	go func() {
+		defer ioWG.Done()
+		drainNativeStderr(stderr, run)
+	}()
 
 	win := mygo.CallerWindow(ctx)
 	lines := make(chan string, 32)
+	stopScan := make(chan struct{})
 	go func() {
+		defer ioWG.Done()
 		defer close(lines)
 		scanner := bufio.NewScanner(stdout)
 		scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
 		for scanner.Scan() {
 			select {
 			case lines <- scanner.Text():
-			case <-run.done:
+			case <-stopScan:
 				return
 			}
 		}
@@ -434,7 +441,21 @@ loop:
 		}
 	}
 
-	// 一轮结束后等进程自己退出；不退就杀掉。
+	// 停止读协程阻塞在 lines 发送上，并等管道读完再调用 cmd.Wait()，
+	// 避免 os/exec.Cmd 的 StdoutPipe/StderrPipe 读与 Wait 竞态。
+	close(stopScan)
+	ioDone := make(chan struct{})
+	go func() {
+		ioWG.Wait()
+		close(ioDone)
+	}()
+	select {
+	case <-ioDone:
+	case <-time.After(exitGrace):
+		killGroup(cmd, syscall.SIGKILL)
+		<-ioDone
+	}
+
 	waitCh := make(chan struct{})
 	go func() {
 		_ = cmd.Wait()
@@ -493,59 +514,87 @@ func nativeCheck(ctx context.Context, engine nativeEngine, commandRaw, cwd strin
 	if err != nil {
 		return AgentTest{OK: false, Message: "启动失败。请确认命令在终端里能直接运行。"}
 	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return AgentTest{OK: false, Message: "启动失败。请确认命令在终端里能直接运行。"}
+	}
 	if err := cmd.Start(); err != nil {
 		return AgentTest{OK: false, Message: "启动失败。请确认命令在终端里能直接运行。"}
 	}
 
-	type readResult struct {
-		data []byte
-	}
-	done := make(chan readResult, 1)
+	var outBytes, errBytes []byte
+	var ioWG sync.WaitGroup
+	ioWG.Add(2)
 	go func() {
-		buf := make([]byte, 0, 4096)
-		tmp := make([]byte, 4096)
-		for len(buf) < 64*1024 {
-			n, err := stdout.Read(tmp)
-			if n > 0 {
-				buf = append(buf, tmp[:n]...)
-			}
-			if err != nil {
-				break
-			}
-		}
-		done <- readResult{data: buf}
+		defer ioWG.Done()
+		outBytes, _ = io.ReadAll(io.LimitReader(stdout, 64*1024))
+	}()
+	go func() {
+		defer ioWG.Done()
+		errBytes, _ = io.ReadAll(io.LimitReader(stderr, 64*1024))
 	}()
 
-	var out []byte
+	ioDone := make(chan struct{})
+	go func() {
+		ioWG.Wait()
+		close(ioDone)
+	}()
+
+	timedOut := false
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
 	select {
-	case res := <-done:
-		out = res.data
-	case <-time.After(10 * time.Second):
+	case <-ioDone:
+	case <-ctx.Done():
+		timedOut = true
 		killGroup(cmd, syscall.SIGKILL)
+		<-ioDone
+	case <-timer.C:
+		timedOut = true
+		killGroup(cmd, syscall.SIGKILL)
+		<-ioDone
 	}
 
-	waitCh := make(chan struct{})
+	waitCh := make(chan error, 1)
 	go func() {
-		_ = cmd.Wait()
-		close(waitCh)
+		waitCh <- cmd.Wait()
 	}()
+	var waitErr error
 	select {
-	case <-waitCh:
+	case waitErr = <-waitCh:
 	case <-time.After(2 * time.Second):
+		timedOut = true
 		killGroup(cmd, syscall.SIGKILL)
-		<-waitCh
+		waitErr = <-waitCh
 	}
 
-	version := strings.TrimSpace(string(out))
-	if version == "" {
-		return AgentTest{OK: true, Name: nativeName(engine), Message: ""}
+	if timedOut {
+		return AgentTest{OK: false, Name: nativeName(engine), Message: "检测超时，请确认命令在终端里能直接运行。"}
 	}
-	firstLine := version
-	if i := strings.IndexByte(firstLine, '\n'); i >= 0 {
-		firstLine = firstLine[:i]
+	if waitErr != nil {
+		detail := firstLineOf(string(errBytes))
+		if detail == "" {
+			detail = firstLineOf(string(outBytes))
+		}
+		if detail == "" {
+			detail = "启动失败。请确认命令在终端里能直接运行。"
+		}
+		return AgentTest{OK: false, Name: nativeName(engine), Message: detail}
 	}
-	if len(firstLine) > 200 {
-		firstLine = firstLine[:200]
+
+	return AgentTest{OK: true, Name: nativeName(engine), Message: firstLineOf(string(outBytes))}
+}
+
+func firstLineOf(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
 	}
-	return AgentTest{OK: true, Name: nativeName(engine), Message: strings.TrimSpace(firstLine)}
+	if i := strings.IndexByte(trimmed, '\n'); i >= 0 {
+		trimmed = trimmed[:i]
+	}
+	if len(trimmed) > 200 {
+		trimmed = trimmed[:floorCharBoundary(trimmed, 200)]
+	}
+	return strings.TrimSpace(trimmed)
 }

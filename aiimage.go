@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -225,7 +224,7 @@ func (Images) Generate(ctx context.Context, input GenerateImageInput) (Generated
 		return GeneratedImage{}, fmt.Errorf("OpenAI 返回了无法解析的图片。")
 	}
 	name := newID("ai") + ".png"
-	if err := os.WriteFile(filepath.Join(imagesDir, name), png, 0o644); err != nil {
+	if err := writeFile(filepath.Join(imagesDir, name), png); err != nil {
 		return GeneratedImage{}, err
 	}
 	return GeneratedImage{RelPath: "images/" + name}, nil

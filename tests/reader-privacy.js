@@ -25,7 +25,8 @@ const controlURL = `${externalOrigin}/tracking.png?control=${nonce}`;
 const trackingURL = `${externalOrigin}/tracking.png?epub=${nonce}`;
 // 2×3 绿色 PNG；外链和包内图片使用相同字节，排除图片格式差异。
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAMAAACONC6zAAAAA1BMVEUiqlXTWl5MAAAAC0lEQVQI12NggAIAAAkAAWMqFg0AAAAASUVORK5CYII=";
-const fontResponse = await fetch("/node_modules/@tldraw/assets/fonts/IBMPlexMono-Medium.woff2");
+// @tldraw 已随 Canvas Lab 移除，改用 epubjs 自带的示例字体。
+const fontResponse = await fetch("/node_modules/epubjs/documentation/html/assets/fonts/WOFF2/TTF/SourceCodePro-Regular.ttf.woff2");
 if (!fontResponse.ok) throw new Error(`测试字体读取失败：${fontResponse.status}`);
 const fontBytes = await fontResponse.arrayBuffer();
 

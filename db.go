@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 )
@@ -21,6 +22,15 @@ func openDB() error {
 		database, dbErr = sqlite.Open(context.Background(), filepath.Join(userDataDir, "bookdesk.db"), sqlite.OpenOptions{})
 		if dbErr != nil {
 			return
+		}
+		ctx := context.Background()
+		for _, pragma := range []string{
+			"PRAGMA journal_mode = WAL",
+			"PRAGMA busy_timeout = 5000",
+			"PRAGMA synchronous = NORMAL",
+			"PRAGMA foreign_keys = ON",
+		} {
+			_, _ = database.Execute(ctx, pragma)
 		}
 		dbErr = migrate(database)
 	})
@@ -114,12 +124,6 @@ func migrate(d *sqlite.DB) error {
   image_rel_path TEXT,
   created_at INTEGER NOT NULL
 )`,
-		`CREATE TABLE IF NOT EXISTS canvas_labs (
-  board_id TEXT PRIMARY KEY,
-  version INTEGER NOT NULL,
-  document_json TEXT NOT NULL,
-  updated_at INTEGER NOT NULL
-)`,
 		`CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -127,13 +131,19 @@ func migrate(d *sqlite.DB) error {
 		"CREATE INDEX IF NOT EXISTS idx_highlights_book ON highlights(book_id)",
 		"CREATE INDEX IF NOT EXISTS idx_cards_source ON cards(source_book_id)",
 		"CREATE INDEX IF NOT EXISTS idx_characters_book ON characters(book_id)",
-		// 旧版本把默认画布叫「我的白板」，跟着新说法改一次。
-		"UPDATE whiteboards SET name = '我的画布' WHERE name = '我的白板'",
 	}
 	for _, sql := range statements {
 		if _, err := d.Execute(ctx, sql); err != nil {
 			return err
 		}
+	}
+
+	// 旧版本把默认画布叫「我的白板」，仅在首次升级时迁移一次，不再覆盖用户之后手动改回的名字。
+	if renamed, _ := getSettingDB(d, "migration.renameDefaultBoard"); renamed == nil {
+		if _, err := d.Execute(ctx, "UPDATE whiteboards SET name = '我的画布' WHERE name = '我的白板'"); err != nil {
+			return err
+		}
+		_ = setSettingDB(d, "migration.renameDefaultBoard", "1")
 	}
 
 	// 书架收藏和画布文件夹是后加的列，旧库启动时补上。
@@ -450,11 +460,7 @@ func searchTextFor(text string) string {
 			wide = append(wide, r)
 		case isWordRune(r):
 			flushWideTokens(&out, &wide)
-			if r >= 'A' && r <= 'Z' {
-				word.WriteRune(r - 'A' + 'a')
-			} else {
-				word.WriteRune(r)
-			}
+			word.WriteRune(unicode.ToLower(r))
 		default:
 			flushWord(&out, &word)
 			flushWideTokens(&out, &wide)
@@ -738,6 +744,18 @@ func deleteCard(id string) error {
 	return err
 }
 
+func getCardCreatedAt(id string) (int64, bool) {
+	d, err := db()
+	if err != nil {
+		return 0, false
+	}
+	rows, err := d.Query(context.Background(), "SELECT created_at FROM cards WHERE id = ?", id)
+	if err != nil || len(rows.Values) == 0 {
+		return 0, false
+	}
+	return asInt(rows.Values[0][0]), true
+}
+
 // ---------- characters ----------
 
 func upsertCharacter(c Character) error {
@@ -790,6 +808,18 @@ func deleteCharacter(id string) error {
 	}
 	_, err = d.Execute(context.Background(), "DELETE FROM characters WHERE id = ?", id)
 	return err
+}
+
+func getCharacterCreatedAt(id string) (int64, bool) {
+	d, err := db()
+	if err != nil {
+		return 0, false
+	}
+	rows, err := d.Query(context.Background(), "SELECT created_at FROM characters WHERE id = ?", id)
+	if err != nil || len(rows.Values) == 0 {
+		return 0, false
+	}
+	return asInt(rows.Values[0][0]), true
 }
 
 // ---------- settings ----------
@@ -967,10 +997,7 @@ func deleteBoard(id string) error {
 	if err != nil {
 		return err
 	}
-	_, err = d.Transaction(context.Background(), []sqlite.Statement{
-		{SQL: "DELETE FROM canvas_labs WHERE board_id = ?", Args: []any{id}},
-		{SQL: "DELETE FROM whiteboards WHERE id = ?", Args: []any{id}},
-	})
+	_, err = d.Execute(context.Background(), "DELETE FROM whiteboards WHERE id = ?", id)
 	return err
 }
 
@@ -981,6 +1008,28 @@ func renameBoard(id, name string, updatedAt int64) error {
 	}
 	_, err = d.Execute(context.Background(), "UPDATE whiteboards SET name = ?, updated_at = ? WHERE id = ?", name, updatedAt, id)
 	return err
+}
+
+func getBoardSummary(id string) (*BoardSummary, error) {
+	d, err := db()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.Query(context.Background(),
+		"SELECT id, name, folder, updated_at FROM whiteboards WHERE id = ?", id)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows.Values) == 0 {
+		return nil, nil
+	}
+	row := rows.Values[0]
+	return &BoardSummary{
+		ID:        asString(row[0]),
+		Name:      asString(row[1]),
+		Folder:    asOptString(row[2]),
+		UpdatedAt: asInt(row[3]),
+	}, nil
 }
 
 // ---------- search ----------

@@ -14,7 +14,6 @@ import {
   Settings,
   Trash2,
 } from "lucide-react";
-import type { WorkspaceChrome } from "../lib/canvasWorkspace";
 
 export interface BoardOption {
   id: string;
@@ -44,9 +43,6 @@ interface Props {
   onCreateBoard: () => void;
   onRenameBoard: (id: string, name: string) => void;
   onDeleteBoard: (id: string) => void;
-  workspace?: WorkspaceChrome & {
-    active: boolean; onEnter: () => void; onExit: () => void; onRetry: () => void; onPage: (id: string) => void;
-  };
 }
 
 export default function TopBar({
@@ -71,7 +67,6 @@ export default function TopBar({
   onCreateBoard,
   onRenameBoard,
   onDeleteBoard,
-  workspace,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -131,11 +126,9 @@ export default function TopBar({
     if (name && current && name !== current.name) onRenameBoard(renamingId, name);
     setRenamingId(null);
   };
-  const saveText = ({ saved: "已保存", saving: "保存中…", dirty: "未保存", error: "保存失败" })[workspace?.status ?? "saved"];
   const secondaryActions: [string, () => void][] = [
     ["跨书搜索", onOpenSearch], [`摘录 ${highlightCount}`, onOpenExcerpts], ["书架", onOpenLibrary],
     ["导入笔记", onImportNotes], ["添加书籍", onAddBook], ["设置", onOpenSettings],
-    ...(workspace?.active ? [["返回原画布", workspace.onExit] as [string, () => void]] : []),
   ];
 
   return (
@@ -249,21 +242,6 @@ export default function TopBar({
             </div>
           ) : null}
         </div>
-        {workspace ? <button className={`workspace-entry ${workspace.active ? "is-active" : ""}`}
-          data-workspace-entry onClick={workspace.active ? workspace.onExit : workspace.onEnter}
-          title={workspace.active ? "新版画布 · 独立副本，点击返回原画布" : "打开当前画布的独立副本"}>
-          {workspace.active ? "新版预览" : "新版画布"}
-        </button> : null}
-        {workspace?.active ? <>
-          <span className={`workspace-save ${workspace.status}`} role="status" aria-label={`独立副本${saveText}`} title={`独立副本${saveText}`}>
-            <i /> <span>{saveText}</span>
-          </span>
-          {workspace.status === "error" ? <button className="workspace-retry" data-lab-action="retry" onClick={workspace.onRetry}>重试</button> : null}
-          {workspace.pages.length > 1 ? <select className="workspace-pages" aria-label="画布页面" value={workspace.currentPageId}
-            onChange={(e) => workspace.onPage(e.target.value)}>
-            {workspace.pages.map((page) => <option key={page.id} value={page.id}>{page.name}</option>)}
-          </select> : null}
-        </> : null}
       </div>
 
       <div className="topbar-right">
@@ -307,7 +285,6 @@ export default function TopBar({
           <BookPlus size={16} />
           添加书籍
         </button>
-        {workspace?.active ? <button className="pill-button workspace-return" data-lab-action="exit" onClick={workspace.onExit}>返回原画布</button> : null}
         <div className="topbar-more" ref={moreRef}>
           <button className="pill-button" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>更多操作<ChevronDown size={12} /></button>
           {moreOpen ? <div role="menu" className="topbar-more-menu">

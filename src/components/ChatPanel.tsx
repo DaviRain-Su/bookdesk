@@ -41,6 +41,7 @@ export default function ChatPanel({ target, onClose }: Props) {
   const clearingRef = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const confirmTimerRef = useRef<number | null>(null);
 
   const key = target ? (target.sessionKey ?? target.characterId ?? `${target.bookId}:${target.name}`) : "";
   const keyRef = useRef(key); keyRef.current = key;
@@ -49,11 +50,22 @@ export default function ChatPanel({ target, onClose }: Props) {
   const [allowFuture, setAllowFuture] = useState(false);
   const [sending, setSending] = useState(false);
   const [streamText, setStreamText] = useState("");
-  const [streamKey, setStreamKey] = useState("");
   const [toolStatus, setToolStatus] = useState("");
+  const [streamKey, setStreamKey] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
 
+  const clearConfirmTimer = () => {
+    if (confirmTimerRef.current !== null) {
+      window.clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => clearConfirmTimer(), []);
+
   useEffect(() => {
+    clearConfirmTimer();
+    setConfirmClear(false);
     if (!target) return;
     const stream = streamsRef.current.get(key);
     setMessages(historyRef.current.get(key) ?? []);
@@ -65,7 +77,9 @@ export default function ChatPanel({ target, onClose }: Props) {
     setToolStatus(stream?.toolStatus ?? "");
     setConfirmClear(false);
     const focus = window.setTimeout(() => {
-      if (!inputRef.current?.closest('[inert], [aria-hidden="true"]')) inputRef.current?.focus();
+      if (!inputRef.current?.closest('[inert], [aria-hidden="true"]')) {
+        inputRef.current?.focus({ preventScroll: true });
+      }
     }, 220);
     // 面板打开时顺手把外部 Agent 拉起来，第一次提问少等几秒。
     void Ai.warmUp().catch(() => {});
@@ -176,9 +190,14 @@ export default function ChatPanel({ target, onClose }: Props) {
     if (!target || streamsRef.current.has(key) || clearingRef.current === key) return;
     if (!confirmClear) {
       setConfirmClear(true);
-      window.setTimeout(() => setConfirmClear(false), 4000);
+      clearConfirmTimer();
+      confirmTimerRef.current = window.setTimeout(() => {
+        confirmTimerRef.current = null;
+        setConfirmClear(false);
+      }, 4000);
       return;
     }
+    clearConfirmTimer();
     setConfirmClear(false);
     clearingRef.current = key;
     try {
@@ -194,7 +213,7 @@ export default function ChatPanel({ target, onClose }: Props) {
     }
   };
 
-  const streaming = sending && streamKey === key && streamText.length > 0;
+  const streaming = sending && streamText.length > 0;
 
   return (
     <>
@@ -206,12 +225,13 @@ export default function ChatPanel({ target, onClose }: Props) {
       <aside
         className={`drawer chat-drawer ${target ? "is-open" : ""}`}
         aria-hidden={!target}
+        inert={!target}
       >
         <header className="drawer-head">
           <div>
             <h2>{target ? `和 ${target.name} 对话` : "对话"}</h2>
             <span className="drawer-sub">
-              {target ? `${target.isCopy ? "副本人物 · " : ""}《${target.bookTitle}》` : "从人物卡打开"}
+              {target ? `《${target.bookTitle}》` : "从人物卡打开"}
             </span>
           </div>
           <div className="drawer-actions">

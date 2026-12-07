@@ -120,3 +120,109 @@ func TestParseSampleEpub(t *testing.T) {
 		t.Errorf("chapter 2 = %q", parsed.Chapters[1].Text)
 	}
 }
+
+func buildCustomEpub(t *testing.T, files map[string][]byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "custom.epub")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	z := zip.NewWriter(f)
+	for name, content := range files {
+		w, err := z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestParseEpubFontObfuscationAndLinearNoAndEmptyTitle(t *testing.T) {
+	container := `<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`
+	// 仅含 IDPF 字体混淆，不应视为 DRM 加密。
+	fontEnc := `<?xml version="1.0" encoding="UTF-8"?>
+<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#">
+  <enc:EncryptedData>
+    <enc:EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/>
+    <enc:CipherData><enc:CipherReference URI="OEBPS/font.otf"/></enc:CipherData>
+  </enc:EncryptedData>
+</encryption>`
+	opf := `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>   </dc:title>
+  </metadata>
+  <manifest>
+    <item id="cover-page" href="cover.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="cover-page" linear="no"/>
+    <itemref idref="ch1"/>
+  </spine>
+  <guide>
+    <reference type="cover" title="Cover" href="cover.xhtml"/>
+  </guide>
+</package>`
+	coverXhtml := `<html><body><p>封面页</p></body></html>`
+	ch1 := `<html><body><p>Caf&eacute; &copy; 2026</p></body></html>`
+
+	path := buildCustomEpub(t, map[string][]byte{
+		"mimetype":                []byte("application/epub+zip"),
+		"META-INF/container.xml":  []byte(container),
+		"META-INF/encryption.xml": []byte(fontEnc),
+		"OEBPS/content.opf":       []byte(opf),
+		"OEBPS/cover.xhtml":       []byte(coverXhtml),
+		"OEBPS/ch1.xhtml":         []byte(ch1),
+	})
+
+	parsed, err := parseEpub(path)
+	if err != nil {
+		t.Fatalf("font-obfuscated epub should parse, got error: %v", err)
+	}
+	if parsed.Title != "未命名书籍" {
+		t.Errorf("empty dc:title should fall back to 未命名书籍, got %q", parsed.Title)
+	}
+	if parsed.CoverBytes != nil {
+		t.Errorf("xhtml cover reference must not be saved as image cover")
+	}
+	if len(parsed.Chapters) != 1 {
+		t.Fatalf("chapters = %d, want 1", len(parsed.Chapters))
+	}
+	if parsed.Chapters[0].SpineIndex != 1 {
+		t.Errorf("spine index = %d, want 1 (preserving linear=no slot)", parsed.Chapters[0].SpineIndex)
+	}
+	if parsed.Chapters[0].Text != "Café © 2026" {
+		t.Errorf("decoded text = %q, want %q", parsed.Chapters[0].Text, "Café © 2026")
+	}
+
+	// 真正的加密条目（非字体混淆算法）仍应返回 errEncrypted。
+	drmEnc := `<?xml version="1.0" encoding="UTF-8"?>
+<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#">
+  <enc:EncryptedData>
+    <enc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/>
+    <enc:CipherData><enc:CipherReference URI="OEBPS/ch1.xhtml"/></enc:CipherData>
+  </enc:EncryptedData>
+</encryption>`
+	drmPath := buildCustomEpub(t, map[string][]byte{
+		"mimetype":                []byte("application/epub+zip"),
+		"META-INF/container.xml":  []byte(container),
+		"META-INF/encryption.xml": []byte(drmEnc),
+		"OEBPS/content.opf":       []byte(opf),
+		"OEBPS/ch1.xhtml":         []byte(ch1),
+	})
+	if _, err := parseEpub(drmPath); err != errEncrypted {
+		t.Fatalf("DRM epub error = %v, want errEncrypted", err)
+	}
+}

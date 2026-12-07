@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  Columns2,
   FileOutput,
+  FoldHorizontal,
   Languages,
   LibraryBig,
   List,
@@ -13,6 +15,7 @@ import {
   Search as SearchIcon,
   TriangleAlert,
   Type,
+  UnfoldHorizontal,
 } from "lucide-react";
 import { Characters, type Character, type ReadingSettings } from "../../mygo";
 import { convertHan } from "../../lib/han";
@@ -22,6 +25,12 @@ import FindPopover from "./FindPopover";
 import ReaderSettingsPanel from "./ReaderSettingsPanel";
 import SelectionMenu from "./SelectionMenu";
 import TocPopover from "./TocPopover";
+import {
+  DEFAULT_READER_SETTINGS,
+  FULL_COLUMN_WIDTH,
+  isFullColumnWidth,
+  resolveReaderPageWidth,
+} from "./settings";
 import { useEpubReader, type ReaderProgress } from "./useEpubReader";
 
 export interface ReaderBook {
@@ -60,15 +69,43 @@ export default function ReaderView({
 }: Props) {
   const readerRef = useRef<HTMLElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const pageRef = useRef<HTMLDivElement | null>(null);
+  const lastNonFullWidthRef = useRef(
+    isFullColumnWidth(settings.columnWidth)
+      ? DEFAULT_READER_SETTINGS.columnWidth
+      : settings.columnWidth,
+  );
+  if (!isFullColumnWidth(settings.columnWidth)) {
+    lastNonFullWidthRef.current = settings.columnWidth;
+  }
   const [tocOpen, setTocOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [charactersOpen, setCharactersOpen] = useState(false);
   const [characters, setCharacters] = useState<Character[] | null>(null);
+  const [pageElWidth, setPageElWidth] = useState(0);
+  const [scrubPreview, setScrubPreview] = useState<{
+    ratio: number;
+    index: number;
+    label: string;
+  } | null>(null);
 
   useEffect(() => {
     readerRef.current?.focus({ preventScroll: true });
   }, [book.id]);
+
+  useEffect(() => {
+    const el = pageRef.current;
+    if (!el) return;
+    const sync = () => {
+      const next = Math.round(el.getBoundingClientRect().width);
+      setPageElWidth((prev) => (prev === next ? prev : next));
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const reader = useEpubReader(hostRef, {
     bookId: book.id,
@@ -113,7 +150,16 @@ export default function ReaderView({
   };
 
   const spread = settings.spread && !settings.vertical;
-  const pageWidth = spread ? settings.columnWidth * 2 + 48 : settings.columnWidth;
+  const spreadActive = spread && pageElWidth >= 700;
+  const isFullWidth = isFullColumnWidth(settings.columnWidth);
+  const pageWidthStyle = resolveReaderPageWidth(settings.columnWidth, spread);
+  const toggleFullWidth = () => {
+    if (isFullWidth) {
+      onSettingsChange({ columnWidth: lastNonFullWidthRef.current });
+    } else {
+      onSettingsChange({ columnWidth: FULL_COLUMN_WIDTH });
+    }
+  };
   const displayChapter = reader.chapter
     ? convertHan(reader.chapter, settings.convert)
     : "";
@@ -125,43 +171,88 @@ export default function ReaderView({
       })),
     [reader.toc, settings.convert],
   );
+  const percentText = `${Math.round(reader.page.percent * 100)}%`;
+  const chapterPageLabel = (() => {
+    const { chapterPage, chapterEndPage, chapterTotal } = reader.page;
+    if (chapterTotal <= 0 || chapterPage <= 0) return "";
+    if (chapterEndPage > chapterPage) {
+      return `本章 ${chapterPage}–${chapterEndPage} / ${chapterTotal} 页`;
+    }
+    return `本章 ${chapterPage} / ${chapterTotal} 页`;
+  })();
+  const resolveScrubPoint = (event: MouseEvent<HTMLDivElement>) => {
+    const total = reader.page.total;
+    if (total <= 0) return null;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    const index = Math.min(total - 1, Math.floor(ratio * total));
+    const rawLabel = reader.spineChapters[index]?.label ?? "";
+    const label = rawLabel
+      ? convertHan(rawLabel, settings.convert)
+      : `第 ${index + 1} 章`;
+    return { ratio, index, label };
+  };
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "f") {
+        if (reader.status !== "ready" || document.querySelector(".share-layer")) return;
+        event.preventDefault();
+        setSettingsOpen(false);
+        setTocOpen(false);
+        setCharactersOpen(false);
+        setFindOpen((v) => !v);
+        return;
+      }
       if (event.key !== "Escape") return;
       if (settingsOpen) {
+        event.preventDefault();
         setSettingsOpen(false);
         return;
       }
       if (findOpen) {
+        event.preventDefault();
         setFindOpen(false);
         return;
       }
       if (tocOpen) {
+        event.preventDefault();
         setTocOpen(false);
         return;
       }
       if (charactersOpen) {
+        event.preventDefault();
         setCharactersOpen(false);
         return;
       }
       if (reader.selection) {
+        event.preventDefault();
         reader.dismissSelection();
         return;
       }
       if (reader.hover) {
+        event.preventDefault();
         reader.dismissHover();
         return;
       }
+      // 全局抽屉、查词浮层或弹窗打开时，不直接退出全屏阅读。
+      if (document.querySelector(".drawer.is-open, .lookup-panel, .share-layer")) {
+        return;
+      }
       if (settings.zen) {
+        event.preventDefault();
         onSettingsChange({ zen: false });
         return;
       }
+      event.preventDefault();
       onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    reader.status,
     settingsOpen,
     findOpen,
     tocOpen,
@@ -181,7 +272,7 @@ export default function ReaderView({
       tabIndex={-1}
       className={`reader-overlay theme-${settings.theme}${settings.zen ? " is-zen" : ""}${
         spread ? " is-spread" : ""
-      }`}
+      }${spreadActive ? " is-spread-active" : ""}${isFullWidth ? " is-full-width" : ""}`}
       aria-label="全屏阅读"
     >
       {settings.zen ? null : (
@@ -273,6 +364,30 @@ export default function ReaderView({
             >
               <LibraryBig size={16} />
             </button>
+            <span className="reader-tool-sep" aria-hidden="true" />
+            <button
+              className={`reader-tool ${isFullWidth ? "is-active" : ""}`}
+              title={isFullWidth ? "恢复栏宽" : "铺满窗口"}
+              aria-pressed={isFullWidth}
+              onClick={toggleFullWidth}
+            >
+              {isFullWidth ? <FoldHorizontal size={16} /> : <UnfoldHorizontal size={16} />}
+            </button>
+            <button
+              className={`reader-tool ${spread ? "is-active" : ""}`}
+              title={
+                settings.vertical
+                  ? "竖排时不分双页"
+                  : spread
+                    ? "切换单页"
+                    : "双页对开"
+              }
+              aria-pressed={spread}
+              disabled={settings.vertical}
+              onClick={() => onSettingsChange({ spread: !settings.spread })}
+            >
+              <Columns2 size={16} />
+            </button>
             <button
               className={`reader-tool ${settingsOpen ? "is-active" : ""}`}
               title="阅读设置"
@@ -316,7 +431,17 @@ export default function ReaderView({
       )}
 
       <main className="reader-main">
-        <div className="reader-page" style={{ width: `min(${pageWidth}px, 100%)` }}>
+        <button
+          className="reader-side-turn is-prev"
+          title="上一页（← / Page Up / 滚轮上翻）"
+          aria-label="上一页"
+          onClick={() => reader.turn("prev")}
+          disabled={reader.status !== "ready" || reader.page.atStart}
+        >
+          <ChevronLeft size={22} />
+        </button>
+
+        <div ref={pageRef} className="reader-page" style={{ width: pageWidthStyle }}>
           <div ref={hostRef} className="epub-viewport" />
           {reader.status === "loading" ? (
             <div className="reader-state">
@@ -330,21 +455,6 @@ export default function ReaderView({
               <span>无法打开这本书</span>
               <small>{reader.error}</small>
             </div>
-          ) : null}
-          <FindPopover
-            bookId={book.id}
-            open={findOpen}
-            onClose={() => setFindOpen(false)}
-            onReveal={reader.reveal}
-          />
-          {tocOpen ? (
-            <TocPopover
-              toc={displayToc}
-              onJump={(href) => {
-                setTocOpen(false);
-                reader.jumpTo(href);
-              }}
-            />
           ) : null}
           {reader.selection ? (
             <SelectionMenu selection={reader.selection} onAction={reader.runAction} />
@@ -378,6 +488,44 @@ export default function ReaderView({
             </div>
           ) : null}
         </div>
+
+        <button
+          className="reader-side-turn is-next"
+          title="下一页（→ / Page Down / 空格 / 滚轮下翻）"
+          aria-label="下一页"
+          onClick={() => reader.turn("next")}
+          disabled={reader.status !== "ready" || reader.page.atEnd}
+        >
+          <ChevronRight size={22} />
+        </button>
+
+        <FindPopover
+          bookId={book.id}
+          open={findOpen}
+          onClose={() => setFindOpen(false)}
+          onReveal={reader.reveal}
+        />
+        {tocOpen ? (
+          <TocPopover
+            toc={displayToc}
+            currentHref={reader.currentHref}
+            onClose={() => setTocOpen(false)}
+            onJump={(href) => {
+              setTocOpen(false);
+              reader.jumpTo(href);
+            }}
+          />
+        ) : null}
+
+        {settings.zen && reader.status === "ready" ? (
+          <div className="reader-zen-progress" aria-hidden="true">
+            {displayChapter ? (
+              <span className="reader-zen-chapter">{displayChapter}</span>
+            ) : null}
+            {chapterPageLabel ? <span>{chapterPageLabel}</span> : null}
+            <span>{percentText}</span>
+          </div>
+        ) : null}
       </main>
 
       {settings.zen ? null : (
@@ -392,18 +540,53 @@ export default function ReaderView({
             <ChevronLeft size={16} />
           </button>
           <div className="reader-progress">
-            <span>
+            <span className="reader-progress-meta">
               {reader.page.total > 0
                 ? `${reader.page.index + 1} / ${reader.page.total} 章`
                 : "—"}
+              {chapterPageLabel ? ` · ${chapterPageLabel}` : ""}
             </span>
-            <div className="progress-track">
-              <div
-                className="progress-fill"
-                style={{ width: `${Math.round(reader.page.percent * 100)}%` }}
-              />
+            <div
+              className={`reader-progress-bar${
+                reader.status === "ready" && reader.page.total > 0 ? " is-interactive" : ""
+              }`}
+              title={
+                reader.status === "ready" && reader.page.total > 0
+                  ? "点击跳转章节"
+                  : undefined
+              }
+              onMouseMove={(event) => {
+                if (reader.status !== "ready") return;
+                const point = resolveScrubPoint(event);
+                if (point) setScrubPreview(point);
+              }}
+              onMouseLeave={() => setScrubPreview(null)}
+              onClick={(event) => {
+                if (reader.status !== "ready") return;
+                const point = resolveScrubPoint(event);
+                if (!point) return;
+                setScrubPreview(null);
+                reader.jumpToIndex(point.index);
+                readerRef.current?.focus({ preventScroll: true });
+              }}
+            >
+              {scrubPreview ? (
+                <div
+                  className="reader-progress-tip"
+                  style={{ left: `${Math.min(90, Math.max(10, scrubPreview.ratio * 100))}%` }}
+                >
+                  <span>{scrubPreview.label}</span>
+                  <small>{Math.round(scrubPreview.ratio * 100)}%</small>
+                </div>
+              ) : null}
+              <div className="progress-track">
+                <div
+                  className="progress-fill"
+                  style={{ width: `${Math.round(reader.page.percent * 100)}%` }}
+                />
+              </div>
             </div>
-            <span>{Math.round(reader.page.percent * 100)}%</span>
+            <span className="reader-progress-pct">{percentText}</span>
           </div>
           <button
             className="page-button"

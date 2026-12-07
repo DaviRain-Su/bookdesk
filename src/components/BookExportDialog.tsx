@@ -70,21 +70,21 @@ export default function BookExportDialog({ bookId, onClose, onDone, onError }: P
   if (!bookId) return null;
 
   const toggle = (id: string) => {
+    const removing = selected.has(id);
     setSelected((current) => {
       const next = new Set(current);
-      if (next.has(id)) {
-        next.delete(id);
-        setNotes((noteSet) => {
-          if (!noteSet.has(id)) return noteSet;
-          const copy = new Set(noteSet);
-          copy.delete(id);
-          return copy;
-        });
-      } else {
-        next.add(id);
-      }
+      if (removing) next.delete(id);
+      else next.add(id);
       return next;
     });
+    if (removing) {
+      setNotes((noteSet) => {
+        if (!noteSet.has(id)) return noteSet;
+        const copy = new Set(noteSet);
+        copy.delete(id);
+        return copy;
+      });
+    }
   };
 
   const toggleNote = (id: string) => {

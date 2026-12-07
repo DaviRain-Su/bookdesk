@@ -51,11 +51,15 @@ func (Notes) SetHighlightColor(ctx context.Context, id, color string) error {
 }
 
 func (Notes) SaveCard(ctx context.Context, input SaveCardInput) (Card, error) {
+	now := nowSeconds()
+	createdAt := now
 	id := newID("card")
 	if input.ID != nil {
 		id = *input.ID
+		if existing, ok := getCardCreatedAt(id); ok {
+			createdAt = existing
+		}
 	}
-	now := nowSeconds()
 	card := Card{
 		ID:            id,
 		Type:          input.Type,
@@ -66,7 +70,7 @@ func (Notes) SaveCard(ctx context.Context, input SaveCardInput) (Card, error) {
 		ImageRelPath:  input.ImageRelPath,
 		SourceBookID:  input.SourceBookID,
 		CharacterName: input.CharacterName,
-		CreatedAt:     now,
+		CreatedAt:     createdAt,
 		UpdatedAt:     now,
 	}
 	if err := upsertCard(card); err != nil {

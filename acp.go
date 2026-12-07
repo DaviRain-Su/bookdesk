@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -75,7 +76,8 @@ type acpAgent struct {
 	sessionsMu sync.Mutex
 	sessions   map[string]string
 
-	alive bool
+	alive atomic.Bool
+	ioWG  sync.WaitGroup
 
 	stderrMu sync.Mutex
 	stderr   []byte
@@ -117,6 +119,7 @@ func jsonErrorMessage(v any) string {
 // ---------- Agent 进程 ----------
 
 func (a *acpAgent) readLoop(stdout io.Reader) {
+	defer a.ioWG.Done()
 	defer close(a.lines)
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64*1024), acpMaxLineBytes)
@@ -139,6 +142,7 @@ func (a *acpAgent) readLoop(stdout io.Reader) {
 }
 
 func (a *acpAgent) drainStderr(stderr io.Reader) {
+	defer a.ioWG.Done()
 	buf := make([]byte, 4096)
 	for {
 		n, err := stderr.Read(buf)
@@ -328,9 +332,21 @@ func (a *acpAgent) initialize() error {
 
 func (a *acpAgent) destroy() {
 	a.closed.Do(func() {
-		a.alive = false
+		a.alive.Store(false)
 		close(a.done)
+		a.writeMu.Lock()
+		_ = a.stdin.Close()
+		a.writeMu.Unlock()
 		killGroup(a.cmd, syscall.SIGKILL)
+		ioDone := make(chan struct{})
+		go func() {
+			a.ioWG.Wait()
+			close(ioDone)
+		}()
+		select {
+		case <-ioDone:
+		case <-time.After(2 * time.Second):
+		}
 		_ = a.cmd.Wait()
 	})
 }
@@ -561,8 +577,9 @@ func spawnAgent(config acpConfig) (*acpAgent, error) {
 		nextID:   1,
 		command:  command,
 		sessions: map[string]string{},
-		alive:    true,
 	}
+	agent.alive.Store(true)
+	agent.ioWG.Add(2)
 	go agent.readLoop(stdout)
 	go agent.drainStderr(stderr)
 	return agent, nil
@@ -594,7 +611,7 @@ func ensureAgent(config acpConfig) (*acpAgent, error) {
 	current := acpCurrent
 	acpKillMu.Unlock()
 	if current != nil {
-		if current.alive && current.command == command {
+		if current.alive.Load() && current.command == command {
 			return current, nil
 		}
 		killAgentLocked()
@@ -990,7 +1007,7 @@ func acpCancel(turnID string) {
 	acpKillMu.Lock()
 	agent := acpCurrent
 	acpKillMu.Unlock()
-	if agent == nil || !agent.alive {
+	if agent == nil || !agent.alive.Load() {
 		return
 	}
 
@@ -1011,6 +1028,21 @@ func acpCancel(turnID string) {
 	_ = agent.sendNotification("session/cancel", map[string]any{"sessionId": sessionID})
 }
 
+func escapeLike(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '%', '_', '\\':
+			b.WriteByte('\\')
+			b.WriteByte(s[i])
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
 // acpForgetSession 清除一个会话键的记忆：本地存的会话 id（所有 Agent 命令下的），以及内存里缓存的会话。
 // 下一次提问会新建会话；Agent 自己存的旧对话不在这个应用的管理范围。
 func acpForgetSession(sessionKey string) {
@@ -1019,20 +1051,11 @@ func acpForgetSession(sessionKey string) {
 		return
 	}
 
-	// 键是「前缀 \x1f 命令 \x1f 会话键」，用后缀匹配删掉所有命令下的记录。
-	var pattern strings.Builder
-	pattern.WriteByte('%')
-	pattern.WriteByte('\x1f')
-	for i := 0; i < len(key); i++ {
-		switch key[i] {
-		case '%', '_', '\\':
-			pattern.WriteByte('\\')
-			pattern.WriteByte(key[i])
-		default:
-			pattern.WriteByte(key[i])
-		}
-	}
-	_ = deleteSettingsLike(pattern.String())
+	// 只删会话前缀下的匹配键，避免宽泛 LIKE 误伤其它设置项。
+	escaped := escapeLike(key)
+	_ = deleteSettingsLike(escapeLike(settingSessionPrefix) + "\x1f%\x1f" + escaped)
+	_ = deleteSetting(settingPiPrefix + "\x1f" + key)
+	_ = deleteSetting(settingCodexPrefix + "\x1f" + key)
 
 	acpKillMu.Lock()
 	agent := acpCurrent
@@ -1073,7 +1096,7 @@ func acpRunningName() string {
 	acpKillMu.Lock()
 	agent := acpCurrent
 	acpKillMu.Unlock()
-	if agent == nil || !agent.alive {
+	if agent == nil || !agent.alive.Load() {
 		return ""
 	}
 	return agent.name

@@ -418,7 +418,16 @@ func builtinRemember(key, user, assistant string) {
 			break
 		}
 	}
-	// 每条都先截到 builtinTrimChars，最新一轮加起来到不了上限，cut 不会指到末尾之外。
+	// 按「user + assistant」成对裁剪，保证历史始终以 user 开头，满足 Anthropic Messages API 要求。
+	if cut%2 == 1 {
+		cut++
+	}
+	if cut > len(turns)-2 {
+		cut = len(turns) - 2
+	}
+	if cut < 0 {
+		cut = 0
+	}
 	builtinHistory[key] = turns[cut:]
 }
 
@@ -447,11 +456,23 @@ func builtinUnregister(turnID string) {
 }
 
 func builtinCancel(turnID string) {
+	builtinCancelMu.Lock()
 	if turnID == "" {
+		stops := make([]chan struct{}, 0, len(builtinCancels))
+		for id, stop := range builtinCancels {
+			stops = append(stops, stop)
+			delete(builtinCancels, id)
+		}
+		builtinCancelMu.Unlock()
+		for _, stop := range stops {
+			close(stop)
+		}
 		return
 	}
-	builtinCancelMu.Lock()
 	stop, ok := builtinCancels[turnID]
+	if ok {
+		delete(builtinCancels, turnID)
+	}
 	builtinCancelMu.Unlock()
 	if ok {
 		close(stop)

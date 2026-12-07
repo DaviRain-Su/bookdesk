@@ -10,8 +10,16 @@ import { registerReadingContext } from "../../lib/reading";
 import { convertHan } from "../../lib/han";
 import { REVEAL_EVENT, type RevealTarget } from "../../lib/reveal";
 import { highlightFill } from "./highlightColors";
-import { readerFontFamily, themeById, type ReaderTheme } from "./settings";
+import {
+  hrefMatches,
+  normalizeHrefPath,
+  readerFontFamily,
+  themeById,
+  type ReaderTheme,
+} from "./settings";
 import { bindPageKeys } from "../../lib/pageKeys";
+import { bindWheelTurn } from "../../lib/wheelTurn";
+import { stabilizeRenditionPagination } from "../../lib/epubLayout";
 
 export interface TocEntry {
   label: string;
@@ -73,16 +81,37 @@ export interface UseEpubReaderOptions {
   onReady?: () => void;
 }
 
+export interface ReaderPageState {
+  index: number;
+  total: number;
+  percent: number;
+  /** 当前章内的起止页码与本章总页数（由 epub.js relocated 提供）。 */
+  chapterPage: number;
+  chapterEndPage: number;
+  chapterTotal: number;
+  atStart: boolean;
+  atEnd: boolean;
+}
+
+export interface SpineChapterInfo {
+  index: number;
+  href: string;
+  label: string;
+}
+
 export interface EpubReader {
   status: "loading" | "ready" | "error";
   error: string;
   toc: TocEntry[];
   chapter: string;
-  page: { index: number; total: number; percent: number };
+  currentHref: string;
+  spineChapters: SpineChapterInfo[];
+  page: ReaderPageState;
   selection: ReaderSelection | null;
   hover: ReaderHover | null;
   turn: (dir: "prev" | "next") => void;
   jumpTo: (href: string) => void;
+  jumpToIndex: (index: number) => void;
   reveal: (target: RevealTarget) => void;
   runAction: (action: ReaderAction, arg?: string) => void;
   dismissSelection: () => void;
@@ -105,7 +134,7 @@ const THEME_STYLE_ID = "epubjs-inserted-css-default";
 
 /** 全屏阅读的主题样式；用 registerCss 整体替换，反复改字号也不会越堆越多。 */
 function readerThemeCss(settings: ReadingSettings, theme: ReaderTheme): string {
-  // 夜间模式把书自带的深色字也压成浅色，否则黑字会消失在黑底上。
+  // 夜间模式把书自带的深色字也压成浅色，否则黑字会消失在黑底上；图片适度压暗免得刺眼。
   const forceInk =
     settings.theme === "night"
       ? `html body p, html body div, html body span, html body li,
@@ -114,15 +143,42 @@ function readerThemeCss(settings: ReadingSettings, theme: ReaderTheme): string {
          html body h5, html body h6, html body em, html body strong,
          html body b, html body i, html body small, html body figcaption {
            color: ${theme.ink} !important;
+         }
+         img {
+           filter: brightness(0.88) contrast(1.04);
          }`
       : "";
+  // 按排版轴分别约束图片与 SVG 尺寸，防止横排里的高图或竖排里的宽图跨页裁断。
+  const mediaRules = settings.vertical
+    ? `img {
+  max-height: 100%;
+  max-width: calc(100vw - 48px);
+  width: auto;
+  object-fit: contain;
+}
+svg {
+  max-height: 100%;
+  max-width: calc(100vw - 48px);
+}`
+    : `img {
+  max-width: 100%;
+  max-height: calc(100vh - 48px);
+  height: auto;
+  object-fit: contain;
+}
+svg {
+  max-width: 100%;
+  max-height: calc(100vh - 48px);
+}`;
   return `
 html, body {
   background: ${theme.bg} !important;
   color: ${theme.ink} !important;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 body {
-  font-family: ${readerFontFamily(settings)};
+  font-family: ${readerFontFamily(settings)} !important;
   font-size: ${settings.fontSize}px !important;
   line-height: ${settings.lineHeight} !important;
   margin: 0;
@@ -132,9 +188,34 @@ p {
   margin-block-end: 0.9em;
   text-indent: 2em;
 }
-h1, h2, h3 {
+h1, h2, h3, h4 {
   font-weight: 600;
-  line-height: 1.5;
+  line-height: 1.45;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+blockquote {
+  margin-block: 1em;
+  margin-inline: 1.2em 0.6em;
+  padding-inline-start: 0.9em;
+  border-inline-start: 2px solid ${theme.muted};
+  opacity: 0.92;
+}
+blockquote p {
+  text-indent: 0;
+}
+hr {
+  border: 0;
+  border-block-start: 1px solid ${theme.muted};
+  opacity: 0.35;
+  margin-block: 1.4em;
+}
+pre, code {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+}
+pre {
+  max-width: 100%;
+  overflow-x: auto;
 }
 ::selection {
   background: ${theme.selection};
@@ -145,9 +226,7 @@ h1, h2, h3 {
 a {
   color: ${theme.link} !important;
 }
-img {
-  max-width: 100%;
-}
+${mediaRules}
 ${forceInk}
 `;
 }
@@ -211,7 +290,7 @@ function flattenToc(items: NavItem[] | undefined, depth = 0): TocEntry[] {
 }
 
 function hrefKey(href: string): string {
-  return href.split("#")[0] ?? href;
+  return normalizeHrefPath(href);
 }
 
 function bookSize(book: EpubBook): number {
@@ -289,12 +368,19 @@ export function useEpubReader(
   const [error, setError] = useState("");
   const [toc, setToc] = useState<TocEntry[]>([]);
   const [chapter, setChapter] = useState("");
+  const [currentHrefState, setCurrentHrefState] = useState("");
+  const [spineChapters, setSpineChapters] = useState<SpineChapterInfo[]>([]);
   const [selection, setSelection] = useState<ReaderSelection | null>(null);
   const [hover, setHover] = useState<ReaderHover | null>(null);
-  const [page, setPage] = useState({
+  const [page, setPage] = useState<ReaderPageState>({
     index: initialSpineIndex.current,
     total: 0,
     percent: options.initialPercent ?? 0,
+    chapterPage: 0,
+    chapterEndPage: 0,
+    chapterTotal: 0,
+    atStart: false,
+    atEnd: false,
   });
 
   const pageRef = useRef(page);
@@ -428,6 +514,7 @@ export function useEpubReader(
   useEffect(() => {
     let cancelled = false;
     let unregisterContext: (() => void) | null = null;
+    let unpatchPagination: (() => void) | null = null;
     let hoverTimer = 0;
     let lastHoverAt = 0;
     let resizeFrame = 0;
@@ -436,24 +523,35 @@ export function useEpubReader(
     if (!host) return;
     let ready = false;
     cardSyncRef.current = false;
-    const pageKeys = bindPageKeys(host, options.mode ?? "card", () => ready, (direction) => {
+    const mode = options.mode ?? "card";
+    const turnRendition = (direction: "prev" | "next") => {
       const rendition = renditionRef.current;
       if (!rendition) return;
       cardSyncRef.current = false;
       if (direction === "prev") void rendition.prev();
       else void rendition.next();
-    });
+    };
+    const pageKeys = bindPageKeys(host, mode, () => ready, turnRendition);
+    const wheelTurn =
+      mode === "reader" ? bindWheelTurn(host, () => ready, turnRendition) : null;
 
     setStatus("loading");
     setError("");
     setToc([]);
     setChapter("");
+    setCurrentHrefState("");
+    setSpineChapters([]);
     setSelection(null);
     setHover(null);
     setPage({
       index: initialSpineIndex.current,
       total: 0,
       percent: options.initialPercent ?? 0,
+      chapterPage: 0,
+      chapterEndPage: 0,
+      chapterTotal: 0,
+      atStart: false,
+      atEnd: false,
     });
     tocRef.current = [];
     lastCfi.current = null;
@@ -472,12 +570,24 @@ export function useEpubReader(
     const chapterFor = (href: string): string => {
       const key = hrefKey(href);
       for (const entry of tocRef.current) {
-        if (hrefKey(entry.href) === key) {
+        if (hrefMatches(entry.href, href)) {
           return entry.label;
         }
       }
       // 没有目录的书，退回章节自己的第一个标题。
       return sectionTitles.current.get(key) ?? "";
+    };
+
+    const buildSpineChapters = (book: EpubBook): SpineChapterInfo[] => {
+      const spine = book.spine as unknown as {
+        spineItems?: Array<{ index?: number; href?: string }>;
+      };
+      const items = spine?.spineItems ?? [];
+      return items.map((item, idx) => {
+        const href = String(item?.href ?? "");
+        const index = typeof item?.index === "number" ? item.index : idx;
+        return { index, href, label: chapterFor(href) };
+      });
     };
 
     const placePopover = (
@@ -591,7 +701,8 @@ export function useEpubReader(
       const value = vertical ? "vertical-rl" : "horizontal-tb";
       try {
         doc.documentElement?.style.setProperty("writing-mode", value, "important");
-        doc.body?.style.setProperty("writing-mode", value, "important");
+        const body = doc.body ?? (doc.querySelector("body") as HTMLElement | null);
+        body?.style.setProperty("writing-mode", value, "important");
         doc.documentElement?.style.setProperty("text-orientation", "mixed", "important");
       } catch {
         /* 结构不标准的书忽略 */
@@ -603,7 +714,7 @@ export function useEpubReader(
     // 写进 head，字号和行距也能参与第一次分页。
     const injectThemeStyle = (doc: Document, settings: ReadingSettings) => {
       try {
-        const head = doc.head ?? doc.documentElement;
+        const head = doc.head ?? doc.querySelector("head") ?? doc.documentElement;
         if (!head) return;
         let style = doc.querySelector(`#${THEME_STYLE_ID}`) as HTMLStyleElement | null;
         if (!style) {
@@ -641,22 +752,30 @@ export function useEpubReader(
       list?.forEach((contents) => convertDoc(contents.document, mode));
     };
 
-    // section.load 会缓存已经解析过的章节；不清掉的话，重新 display 同一章
-    // 不会再触发 spine 的 content hook，横竖排就换不过来。
-    const resetSectionCache = (cfi: string | null) => {
+    // section.load 会缓存已经解析过的章节；切换横竖排、字号、字体或主题后，
+    // 必须把所有已缓存章节一并同步，否则翻回之前读过的章会倒退回旧排版轴或旧样式。
+    const syncCachedSections = (settings: ReadingSettings) => {
       const book = bookRef.current;
-      if (!book || !cfi) return;
-      try {
-        const section = book.spine.get(cfi) as unknown as
-          | { contents?: unknown; document?: unknown }
-          | undefined;
-        if (section) {
-          section.contents = undefined;
-          section.document = undefined;
+      if (!book?.spine) return;
+      const spine = book.spine as unknown as {
+        each?: (
+          fn: (section: {
+            document?: Document;
+            contents?: unknown;
+            output?: unknown;
+            unload?: () => void;
+          }) => void,
+        ) => void;
+      };
+      spine.each?.((section) => {
+        if (!section?.document) return;
+        try {
+          applyWritingMode(section.document, settings.vertical);
+          injectThemeStyle(section.document, settings);
+        } catch {
+          section.unload?.();
         }
-      } catch {
-        /* CFI 失效时忽略 */
-      }
+      });
     };
 
     const applySettings = (
@@ -668,6 +787,7 @@ export function useEpubReader(
       const previous = settingsRef.current;
       settingsRef.current = next;
       rendition.themes.registerCss("default", readerThemeCss(next, themeById(next.theme)));
+      syncCachedSections(next);
 
       const contents = rendition.getContents() as unknown as Contents[];
       contents.forEach((item) => applyWritingMode(item.document, next.vertical));
@@ -679,6 +799,7 @@ export function useEpubReader(
       const layoutChanged =
         verticalChanged ||
         spreadChanged ||
+        previous?.fontFamily !== next.fontFamily ||
         previous?.fontSize !== next.fontSize ||
         previous?.lineHeight !== next.lineHeight;
       if (!layoutChanged && !opts.force) return;
@@ -688,9 +809,9 @@ export function useEpubReader(
       }
 
       const cfi = lastCfi.current;
-      if (verticalChanged) {
-        // 竖排要换分页轴，重建当前视图，让新的 writing-mode 参与第一次分页。
-        resetSectionCache(cfi);
+      if (verticalChanged || spreadChanged) {
+        // 竖排要换分页轴；双页切单页时 epub.js 的 spread("none") 不会清掉
+        // 已经铺出去的左列视图，残影会挂在容器边上——两者都整体重建当前视图。
         rendition.clear();
         const shown = cfi ? rendition.display(cfi) : rendition.display();
         void shown.then(() => {
@@ -756,9 +877,28 @@ export function useEpubReader(
                 "font-src blob: data:; media-src blob: data:",
             );
             head.insertBefore(meta, head.firstChild);
-            // meta refresh 能把 iframe 导航到别处，绕开上面的 CSP。
+            // meta refresh 和外部 <base> 能把 iframe 或相对资源劫持到外部地址；
+            // 但 epub.js 自己插入的 books:/blob:/同源 <base> 需要保留以解析相对资源。
             for (const el of Array.from(doc.querySelectorAll('meta[http-equiv="refresh" i]'))) {
               el.remove();
+            }
+            for (const el of Array.from(doc.querySelectorAll("base"))) {
+              el.removeAttribute("target");
+              const rawHref = el.getAttribute("href");
+              if (!rawHref) {
+                el.remove();
+                continue;
+              }
+              try {
+                const resolved = new URL(rawHref, window.location.href);
+                const allowed =
+                  resolved.protocol === "books:" ||
+                  resolved.protocol === "blob:" ||
+                  (resolved.origin !== "null" && resolved.origin === window.location.origin);
+                if (!allowed) el.remove();
+              } catch {
+                el.remove();
+              }
             }
           } catch {
             /* 结构不标准的书忽略 */
@@ -773,6 +913,7 @@ export function useEpubReader(
           allowScriptedContent: true,
         });
         renditionRef.current = rendition;
+        unpatchPagination = stabilizeRenditionPagination(rendition);
 
         // 栏宽、双页和禅意模式都会改 .reader-page 的宽度；epub.js 只监听窗口
         // resize，所以这里盯住容器，宽度一变就重新分页并留在原来的 CFI。
@@ -792,32 +933,69 @@ export function useEpubReader(
         });
         resizeObserver.observe(host);
 
-        // 取当前这一页能看到的文字。取不到就返回空，宁可少发给模型。
-        const visiblePageText = (): string => {
-          const current = renditionRef.current;
-          if (!current) return "";
-          const list = current.getContents() as unknown as Contents[];
-          const contents = list[0];
-          if (!contents) return "";
+        // 取当前可见页（兼容双页和竖排）的文字。取不到就返回空，宁可少发给模型。
+        const extractVisibleText = (contents: Contents): string => {
           try {
             const doc = contents.document;
             const win = contents.window;
-            const start = doc.caretRangeFromPoint(2, 2);
-            const end = doc.caretRangeFromPoint(
-              Math.max(2, win.innerWidth - 2),
-              Math.max(2, win.innerHeight - 2),
-            );
+            const w = win.innerWidth;
+            const h = win.innerHeight;
+            if (w <= 0 || h <= 0) return "";
+            const writingMode = win.getComputedStyle(doc.documentElement).writingMode || "";
+            const vertical = writingMode.startsWith("vertical");
+            const start = vertical
+              ? doc.caretRangeFromPoint(Math.max(2, w - 2), 2)
+              : doc.caretRangeFromPoint(2, 2);
+            const end = vertical
+              ? doc.caretRangeFromPoint(2, Math.max(2, h - 2))
+              : doc.caretRangeFromPoint(Math.max(2, w - 2), Math.max(2, h - 2));
             if (start && end) {
               const range = doc.createRange();
-              range.setStart(start.startContainer, start.startOffset);
-              range.setEnd(end.endContainer, end.endOffset);
+              const ordered = start.compareBoundaryPoints(Range.START_TO_START, end) <= 0;
+              const from = ordered ? start : end;
+              const to = ordered ? end : start;
+              range.setStart(from.startContainer, from.startOffset);
+              range.setEnd(to.endContainer, to.endOffset);
               const text = range.toString().replace(/\s+/g, " ").trim();
               if (text) return text;
+            }
+            if (doc.body) {
+              const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+              const parts: string[] = [];
+              const probe = doc.createRange();
+              while (walker.nextNode()) {
+                const node = walker.currentNode as Text;
+                const value = node.data.trim();
+                if (!value) continue;
+                probe.selectNodeContents(node);
+                const rect = probe.getBoundingClientRect();
+                if (
+                  rect.width > 0 &&
+                  rect.height > 0 &&
+                  rect.right > 0 &&
+                  rect.left < w &&
+                  rect.bottom > 0 &&
+                  rect.top < h
+                ) {
+                  parts.push(value);
+                }
+              }
+              return parts.join(" ").replace(/\s+/g, " ").trim();
             }
           } catch {
             /* 沙箱 iframe 里个别 API 可能不可用，退回空字符串 */
           }
           return "";
+        };
+
+        const visiblePageText = (): string => {
+          const current = renditionRef.current;
+          if (!current) return "";
+          const list = current.getContents() as unknown as Contents[];
+          return list
+            .map((item) => extractVisibleText(item))
+            .filter(Boolean)
+            .join("\n");
         };
 
         unregisterContext = registerReadingContext(bookId, () => ({
@@ -855,18 +1033,74 @@ export function useEpubReader(
 
         const total = bookSize(book);
         setPage((p) => ({ ...p, total }));
+        setSpineChapters(buildSpineChapters(book));
 
         rendition.on("relocated", (loc: unknown) => {
-          const start = (loc as { start?: Record<string, unknown> })?.start;
+          const typed = loc as {
+            start?: {
+              index?: number;
+              href?: string;
+              cfi?: string;
+              percentage?: number;
+              displayed?: { page?: number; total?: number };
+            };
+            end?: {
+              displayed?: { page?: number; total?: number };
+            };
+            atStart?: boolean;
+            atEnd?: boolean;
+          };
+          const start = typed?.start;
           if (!start) return;
           const index = Number(start.index ?? 0);
-          const within = Number(start.percentage ?? 0);
-          const overall = Math.min(1, Math.max(0, (index + within) / Math.max(1, total)));
-          currentHref.current = String(start.href ?? "");
-          const label = chapterFor(currentHref.current);
+          const displayedPage = Number(start.displayed?.page ?? 0);
+          const displayedTotal = Number(start.displayed?.total ?? 0);
+          const endDisplayedPage = Number(typed?.end?.displayed?.page ?? displayedPage);
+          const chapterTotal =
+            Number.isFinite(displayedTotal) && displayedTotal > 0
+              ? Math.round(displayedTotal)
+              : 0;
+          const chapterPage =
+            chapterTotal > 0 && Number.isFinite(displayedPage) && displayedPage > 0
+              ? Math.min(chapterTotal, Math.max(1, Math.round(displayedPage)))
+              : 0;
+          const chapterEndPage =
+            chapterPage > 0 &&
+            Number.isFinite(endDisplayedPage) &&
+            endDisplayedPage >= chapterPage
+              ? Math.min(chapterTotal, Math.round(endDisplayedPage))
+              : chapterPage;
+          const atStart = Boolean(typed?.atStart);
+          const atEnd = Boolean(typed?.atEnd);
+
+          let within = 0;
+          const rawPct = Number(start.percentage);
+          if (Number.isFinite(rawPct) && rawPct > 0) {
+            within = Math.min(1, Math.max(0, rawPct));
+          } else if (chapterTotal > 1 && chapterPage > 0) {
+            within = (chapterPage - 1) / chapterTotal;
+          }
+          let overall = Math.min(1, Math.max(0, (index + within) / Math.max(1, total)));
+          if (atEnd && !atStart) overall = 1;
+          else if (atStart && index === 0 && chapterPage <= 1) overall = 0;
+
+          const href = String(start.href ?? "");
+          currentHref.current = href;
+          setCurrentHrefState(href);
+          const label = chapterFor(href);
           chapterRef.current = label;
-          pageRef.current = { index, total, percent: overall };
-          setPage({ index, total, percent: overall });
+          const nextPage: ReaderPageState = {
+            index,
+            total,
+            percent: overall,
+            chapterPage,
+            chapterEndPage,
+            chapterTotal,
+            atStart,
+            atEnd,
+          };
+          pageRef.current = nextPage;
+          setPage(nextPage);
           setChapter(label);
           setSelection(null);
           setHover(null);
@@ -1032,6 +1266,9 @@ export function useEpubReader(
           convertDoc(doc, latestSettingsRef.current?.convert ?? "none");
           // epub.js 转发的 DOM 事件是 passive，不能阻止空格滚动等默认行为。
           doc.addEventListener("keydown", pageKeys.onContentsKey, true);
+          if (wheelTurn) {
+            doc.addEventListener("wheel", wheelTurn.onContentsWheel, { passive: false });
+          }
           doc.addEventListener("mousemove", onHoverMove);
           doc.addEventListener("mouseleave", onHoverLeave);
           doc.addEventListener("click", onContentClick);
@@ -1040,7 +1277,7 @@ export function useEpubReader(
           const label = (heading?.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
           if (!href || !label) return;
           sectionTitles.current.set(hrefKey(href), label);
-          if (!chapterRef.current && hrefKey(currentHref.current) === hrefKey(href)) {
+          if (!chapterRef.current && hrefMatches(currentHref.current, href)) {
             chapterRef.current = label;
             setChapter(label);
           }
@@ -1066,6 +1303,14 @@ export function useEpubReader(
             const entries = flattenToc(nav.toc as NavItem[]);
             tocRef.current = entries;
             setToc(entries);
+            setSpineChapters(buildSpineChapters(book));
+            if (currentHref.current) {
+              const resolved = chapterFor(currentHref.current);
+              if (resolved && resolved !== chapterRef.current) {
+                chapterRef.current = resolved;
+                setChapter(resolved);
+              }
+            }
           })
           .catch(() => {});
 
@@ -1145,6 +1390,14 @@ export function useEpubReader(
           } catch {
             return;
           }
+          // 分页模式下必须先 display(cfi) 翻到命中所在页，再挂载高亮。
+          let displayed = false;
+          try {
+            await current.display(cfi);
+            displayed = true;
+          } catch {
+            /* 无法按 CFI 翻页时退回到滚动定位 */
+          }
           if (tempHighlightRef.current) {
             try {
               current.annotations.remove(tempHighlightRef.current, "highlight");
@@ -1165,8 +1418,10 @@ export function useEpubReader(
           } catch {
             return;
           }
-          const el = range.startContainer.parentElement;
-          el?.scrollIntoView({ block: "center", behavior: "smooth" });
+          if (!displayed) {
+            const el = range.startContainer.parentElement;
+            el?.scrollIntoView({ block: "center", behavior: "smooth" });
+          }
           window.setTimeout(() => {
             try {
               current.annotations.remove(cfi, "highlight");
@@ -1373,6 +1628,7 @@ export function useEpubReader(
       cancelled = true;
       ready = false;
       pageKeys.destroy();
+      wheelTurn?.destroy();
       actionRef.current = null;
       revealRef.current = null;
       pendingReveal.current = null;
@@ -1381,6 +1637,8 @@ export function useEpubReader(
       clearSelectionRef.current = null;
       applySettingsRef.current = null;
       unregisterContext?.();
+      unpatchPagination?.();
+      unpatchPagination = null;
       resizeObserver?.disconnect();
       resizeObserver = null;
       if (resizeFrame) window.cancelAnimationFrame(resizeFrame);
@@ -1423,6 +1681,13 @@ export function useEpubReader(
     void renditionRef.current?.display(href);
   }, []);
 
+  const jumpToIndex = useCallback((index: number) => {
+    const total = pageRef.current.total;
+    if (total <= 0) return;
+    const clamped = Math.min(total - 1, Math.max(0, Math.round(index)));
+    void renditionRef.current?.display(clamped);
+  }, []);
+
   const reveal = useCallback((target: RevealTarget) => {
     cardSyncRef.current = false;
     void revealRef.current?.(target);
@@ -1446,11 +1711,14 @@ export function useEpubReader(
     error,
     toc,
     chapter,
+    currentHref: currentHrefState,
+    spineChapters,
     page,
     selection,
     hover,
     turn,
     jumpTo,
+    jumpToIndex,
     reveal,
     runAction,
     dismissSelection,

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState, type ReactNode } from "react";
+import { useContext, useState, type ReactNode } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { MapPin, Quote, Share2, X } from "lucide-react";
 import { ActiveBookContext } from "../ActiveBookContext";
@@ -34,23 +34,15 @@ export default function TextNode({ id, data, selected }: NodeProps) {
   </TextCard>;
 }
 
-export function TextCard({ id, data: d, selected, children, editing: controlledEditing, onEditingChange }: {
+export function TextCard({ id, data: d, selected, children }: {
   id: string; data: TextNodeData; selected?: boolean; children?: ReactNode;
-  editing?: boolean; onEditingChange?: (editing: boolean) => void;
 }) {
   const activeBookId = useContext(ActiveBookContext);
   const otherBook =
     !!activeBookId && !!d.sourceBookId && d.sourceBookId !== activeBookId;
-  const [localEditing, setLocalEditing] = useState(false);
-  const editing = controlledEditing ?? localEditing;
-  const setEditing = (value: boolean) => { setLocalEditing(value); onEditingChange?.(value); };
+  const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
-  useEffect(() => {
-    if (controlledEditing) { setTitle(d.title ?? ""); setBody(d.body ?? ""); }
-    // The draft is reset only when editing starts, not during unrelated renders.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [controlledEditing]);
 
   const startEdit = () => {
     setTitle(d.title ?? "");
@@ -171,7 +163,7 @@ export function TextCard({ id, data: d, selected, children, editing: controlledE
             <button className="text-button" onClick={() => setEditing(false)}>
               取消
             </button>
-            <button className="small-primary" data-lab-action={onEditingChange ? "commit" : undefined} onClick={commit}>
+            <button className="small-primary" onClick={commit}>
               保存
             </button>
           </div>
