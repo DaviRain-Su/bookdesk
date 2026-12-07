@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -302,6 +303,41 @@ func insertBook(book Book) error {
 	statement := bookInsertStatement(book)
 	_, err = d.Execute(context.Background(), statement.SQL, statement.Args...)
 	return err
+}
+
+// deleteBook 删除一本书的全部落库数据：书目、正文索引、划线、角色、
+// 阅读进度，连同 books/<id>/ 文件目录。书已不存在时幂等返回。
+// 引用这本书的摘录卡片保留（摘录是用户资产，只是书内定位会失效）。
+func deleteBook(bookID string) error {
+	d, err := db()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	if _, err := d.Execute(ctx, "DELETE FROM books WHERE id = ?", bookID); err != nil {
+		return err
+	}
+	for _, stmt := range []struct {
+		sql  string
+		args []any
+	}{
+		{"DELETE FROM book_text WHERE book_id = ?", []any{bookID}},
+		{"DELETE FROM book_text_fts WHERE book_id = ?", []any{bookID}},
+		{"DELETE FROM highlights WHERE book_id = ?", []any{bookID}},
+		{"DELETE FROM characters WHERE book_id = ?", []any{bookID}},
+		{"DELETE FROM settings WHERE key = ?", []any{readingProgressKey + bookID}},
+	} {
+		if _, err := d.Execute(ctx, stmt.sql, stmt.args...); err != nil {
+			return err
+		}
+	}
+	// 上次读的书指向它则清掉，避免启动时恢复到不存在的书。
+	if last, err := getSetting(readingLastBookKey); err == nil && last != nil && *last == bookID {
+		if err := deleteSetting(readingLastBookKey); err != nil {
+			return err
+		}
+	}
+	return os.RemoveAll(filepath.Join(booksDir, bookID))
 }
 
 func bookInsertStatement(book Book) sqlite.Statement {

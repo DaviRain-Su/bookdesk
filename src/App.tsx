@@ -599,6 +599,27 @@ export default function App() {
     );
   }, []);
 
+  // handleDeleteBook 从书架删除一本书：正文索引、划线、进度一起清掉。
+  // 正在读的书被删除时关掉阅读器，避免挂在已删除的数据上。
+  const handleDeleteBook = useCallback(
+    async (book: LibraryBook) => {
+      const ok = window.confirm(
+        `从书架删除《${book.title}》？\n\n正文索引、这本书里的划线和阅读进度都会一并删除；引用它的摘录卡片会保留。此操作不可撤销。`,
+      );
+      if (!ok) return;
+      try {
+        await Library.deleteBook(book.id);
+        setReader((current) => (current?.book.id === book.id ? null : current));
+        await refreshBooks();
+        await refreshHighlights();
+        toast(`已删除《${book.title}》`, "info");
+      } catch (err) {
+        toast(`删除失败：${errorText(err)}`, "error");
+      }
+    },
+    [refreshBooks, refreshHighlights, toast],
+  );
+
   // 书卡和全屏阅读翻页时都往这里报进度；写库前稍微合并一下。
   useEffect(() => {
     const savers = new Map<string, ReturnType<typeof createAutosave<Parameters<typeof Reading.saveProgress>[0]>>>();
@@ -761,7 +782,7 @@ export default function App() {
     [addBookToBoard, refreshBooks, toast],
   );
 
-  // 从文件夹批量导入：递归找 EPUB，跳过书架里已有的同名同作者同大小的书。
+  // 从文件夹批量导入：递归找 EPUB/MOBI/AZW3，跳过书架里已有的同名同作者同大小的书。
   const importFolder = useCallback(async () => {
     try {
       const result = await Library.pickAndImportFolder();
@@ -776,7 +797,7 @@ export default function App() {
         return;
       }
       if (result.scanned === 0) {
-        toast("这个文件夹里没有 EPUB", "error");
+        toast("这个文件夹里没有电子书", "error");
       } else if (result.skipped > 0) {
         toast(`这 ${result.skipped} 本书都已经在书架上了`);
       }
@@ -833,12 +854,14 @@ export default function App() {
     let stop: (() => void) | undefined;
     try {
       stop = onFileDrop(({ paths }) => {
-        const epubs = paths.filter((p) => p.toLowerCase().endsWith(".epub"));
-        if (epubs.length === 0) {
-          toast("只支持导入 .epub 文件", "error");
+        const books = paths.filter((p) =>
+          /\.(epub|mobi|azw3|prc|azw)$/i.test(p.toLowerCase()),
+        );
+        if (books.length === 0) {
+          toast("只支持导入 EPUB、MOBI、AZW3 文件", "error");
           return;
         }
-        void runImport(epubs);
+        void runImport(books);
       });
     } catch {
       /* 在普通浏览器里预览时没有文件拖放 */
@@ -934,7 +957,7 @@ export default function App() {
     return stop;
   }, [importFolder]);
 
-  // Finder 里双击 .epub（或把文件拖到程序图标上）时，由 Go 侧转成这个事件；
+  // Finder 里双击电子书文件（或把文件拖到程序图标上）时，由 Go 侧转成这个事件；
   // 监听挂好后立刻拉取冷启动期间暂存的文件队列，避免丢失。
   useEffect(() => {
     const stop = events.appOpenFile.on((payload) => {
@@ -1145,6 +1168,7 @@ export default function App() {
               onSetCollection={setBookCollection}
               onSetFolder={setBoardFolder}
               onImport={() => void runImport()}
+              onDelete={(book) => void handleDeleteBook(book)}
             />
           ) : null}
           {board && boardState ? (
@@ -1217,6 +1241,7 @@ export default function App() {
           }}
           onImport={() => void runImport()}
           onImportFolder={() => void importFolder()}
+          onDelete={(book) => void handleDeleteBook(book)}
         />
         <ExcerptsPanel
           open={excerptsOpen}

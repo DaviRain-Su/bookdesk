@@ -1,4 +1,4 @@
-import { BookOpen, BookPlus, FileOutput, FolderInput, Plus, X } from "lucide-react";
+import { BookOpen, BookPlus, FileOutput, FolderInput, Plus, Trash2, X } from "lucide-react";
 import { EXPORT_BOOK_EVENT } from "../lib/share";
 
 export interface LibraryBook {
@@ -17,6 +17,7 @@ interface Props {
   onRead: (book: LibraryBook) => void;
   onImport: () => void;
   onImportFolder: () => void;
+  onDelete: (book: LibraryBook) => void;
 }
 
 export function coverSrc(book: LibraryBook): string | null {
@@ -31,6 +32,7 @@ export default function LibraryDrawer({
   onRead,
   onImport,
   onImportFolder,
+  onDelete,
 }: Props) {
   return (
     <>
@@ -46,13 +48,13 @@ export default function LibraryDrawer({
             <span className="drawer-sub">{books.length} 本书</span>
           </div>
           <div className="drawer-actions">
-            <button className="pill-button" onClick={onImportFolder} title="从文件夹批量导入 EPUB">
+            <button className="pill-button" onClick={onImportFolder} title="从文件夹批量导入电子书">
               <FolderInput size={15} />
               文件夹
             </button>
             <button className="pill-button" onClick={onImport}>
               <BookPlus size={15} />
-              导入 EPUB
+              导入电子书
             </button>
             <button className="icon-button" onClick={onClose} title="关闭">
               <X size={17} />
@@ -64,10 +66,10 @@ export default function LibraryDrawer({
           {books.length === 0 ? (
             <div className="drawer-empty">
               <p>书架还是空的。</p>
-              <p className="drawer-empty-hint">导入你自己拥有或有权使用的 EPUB 电子书。</p>
+              <p className="drawer-empty-hint">导入你自己拥有或有权使用的电子书（EPUB、MOBI、AZW3）。</p>
               <button className="primary-button" onClick={onImport}>
                 <BookPlus size={16} />
-                导入 EPUB
+                导入电子书
               </button>
             </div>
           ) : (
@@ -121,6 +123,14 @@ export default function LibraryDrawer({
                     >
                       <FileOutput size={15} />
                     </button>
+                    <button
+                      className="library-action"
+                      title="从书架删除"
+                      aria-label="从书架删除"
+                      onClick={() => onDelete(book)}
+                    >
+                      <Trash2 size={15} />
+                    </button>
                   </div>
                 </div>
               );
@@ -129,7 +139,7 @@ export default function LibraryDrawer({
         </div>
 
         <footer className="drawer-foot">
-          只导入你购买的、有权使用的、公版的，或自己制作的 EPUB。带 DRM 的书无法导入。
+          只导入你购买的、有权使用的、公版的，或自己制作的电子书。带 DRM 的书无法导入。
         </footer>
       </aside>
     </>

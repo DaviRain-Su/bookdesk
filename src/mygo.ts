@@ -389,6 +389,13 @@ export const Library = {
   coverURL(bookID: string): Promise<string> {
     return call("Library.CoverURL", bookID);
   },
+  /**
+   * DeleteBook 从书架删除一本书：正文索引、划线、阅读进度一并清掉，
+   * books/<id> 目录整个移除；引用这本书的摘录卡片保留。
+   */
+  deleteBook(bookID: string): Promise<void> {
+    return call("Library.DeleteBook", bookID);
+  },
   epubBase64(bookID: string): Promise<string> {
     return call("Library.EpubBase64", bookID);
   },
@@ -408,7 +415,7 @@ export const Library = {
   pickAndImport(): Promise<ImportResult> {
     return call("Library.PickAndImport");
   },
-  /** PickAndImportFolder 选一个文件夹，把里面（含子文件夹）的 EPUB 一次导入。 */
+  /** PickAndImportFolder 选一个文件夹，把里面（含子文件夹）的电子书一次导入。 */
   pickAndImportFolder(): Promise<ImportFolderResult> {
     return call("Library.PickAndImportFolder");
   },

@@ -790,8 +790,8 @@ function BoardCanvas({
             <h2>{hasBooks ? "把书放到画布上" : "还没有书"}</h2>
             <p>
               {hasBooks
-                ? "从书架选一本书，或导入新的 EPUB，在画布上阅读、划线、写卡片。"
-                : "添加你拥有的 EPUB：购买的、有权使用的、公版的，或自己制作的学习材料。"}
+                ? "从书架选一本书，或导入新的电子书，在画布上阅读、划线、写卡片。"
+                : "添加你拥有的电子书（EPUB、MOBI、AZW3）：购买的、有权使用的、公版的，或自己制作的学习材料。"}
             </p>
             <div className="canvas-empty-actions">
               {hasBooks ? (
@@ -805,7 +805,7 @@ function BoardCanvas({
                 添加书籍
               </button>
             </div>
-            <span className="canvas-empty-hint">也可以把 .epub 文件直接拖进窗口</span>
+            <span className="canvas-empty-hint">也可以把 EPUB、MOBI、AZW3 文件直接拖进窗口</span>
           </div>
         </div>
       ) : null}

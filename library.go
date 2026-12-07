@@ -46,9 +46,12 @@ func emitProgress(win *mygo.Window, done, total int64, title string) {
 
 func (Library) PickAndImport(ctx context.Context) (ImportResult, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Parent:   mygo.CallerWindow(ctx),
-		Title:    "选择 EPUB 电子书",
-		Filters:  []mygo.FileFilter{{Name: "EPUB 电子书", Extensions: []string{"epub"}}},
+		Parent: mygo.CallerWindow(ctx),
+		Title:  "选择电子书",
+		Filters: []mygo.FileFilter{{
+			Name:       "电子书",
+			Extensions: []string{"epub", "mobi", "azw3"},
+		}},
 		Multiple: true,
 	})
 	if err != nil {
@@ -73,11 +76,11 @@ func importPaths(ctx context.Context, paths []string) (ImportResult, error) {
 	return importPathsFor(mygo.CallerWindow(ctx), paths)
 }
 
-// PickAndImportFolder 选一个文件夹，把里面（含子文件夹）的 EPUB 一次导入。
+// PickAndImportFolder 选一个文件夹，把里面（含子文件夹）的电子书一次导入。
 func (Library) PickAndImportFolder(ctx context.Context) (ImportFolderResult, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:      mygo.CallerWindow(ctx),
-		Title:       "选择放 EPUB 的文件夹",
+		Title:       "选择放电子书的文件夹",
 		ButtonLabel: "导入这个文件夹",
 		Directory:   true,
 	})
@@ -116,19 +119,30 @@ func importFolderFor(win *mygo.Window, dir string) (ImportFolderResult, error) {
 			result.Errors = append(result.Errors, ImportError{Path: path, Message: importErrorMessage(err)})
 			continue
 		}
-		parsed, err := parseEpub(path)
+		parsed, epubBytes, err := parseBookFile(path)
 		if err != nil {
 			result.Errors = append(result.Errors, ImportError{Path: path, Message: importErrorMessage(err)})
 			continue
 		}
-		dedupKey := bookDedupKey(parsed.Title, parsed.Author, info.Size())
+		// 去重按落库后的 book.epub 大小算：EPUB 与源文件相同，
+		// MOBI/AZW3 用转换后的字节数，重复导入同一文件能正确跳过。
+		dedupSize := info.Size()
+		if epubBytes != nil {
+			dedupSize = int64(len(epubBytes))
+		}
+		dedupKey := bookDedupKey(parsed.Title, parsed.Author, dedupSize)
 		if existing[dedupKey] {
 			// 书架里已经有一本同名同作者、大小也一样的书：直接跳过，不再落盘和建索引。
 			result.Skipped++
 			emitProgress(win, int64(i+1), total, parsed.Title)
 			continue
 		}
-		book, err := saveParsedBook(path, parsed)
+		var book Book
+		if epubBytes != nil {
+			book, err = saveParsedEpubBytes(parsed, epubBytes)
+		} else {
+			book, err = saveParsedBook(path, parsed)
+		}
 		if err != nil {
 			result.Errors = append(result.Errors, ImportError{Path: path, Message: importErrorMessage(err)})
 			continue
@@ -140,7 +154,7 @@ func importFolderFor(win *mygo.Window, dir string) (ImportFolderResult, error) {
 	return result, nil
 }
 
-// collectEpubFiles 递归找 .epub，跳过隐藏文件和符号链接，最多 500 本。
+// collectEpubFiles 递归找 .epub/.mobi/.azw3，跳过隐藏文件和符号链接，最多 500 本。
 func collectEpubFiles(root string) ([]string, error) {
 	info, err := os.Stat(root)
 	if err != nil {
@@ -168,7 +182,9 @@ func collectEpubFiles(root string) ([]string, error) {
 		if strings.HasPrefix(name, ".") || !entry.Type().IsRegular() {
 			return nil
 		}
-		if extensionLower(name) != ".epub" {
+		switch extensionLower(name) {
+		case ".epub", ".mobi", ".azw3":
+		default:
 			return nil
 		}
 		files = append(files, path)
@@ -234,7 +250,9 @@ func importErrorMessage(err error) string {
 	case errEncrypted:
 		return "不支持加密的电子书（DRM）"
 	case errNotEpub:
-		return "不是有效的 EPUB 文件"
+		return "不是支持的电子书文件（EPUB、MOBI、AZW3）"
+	case errBadMobi:
+		return "不是有效的 MOBI / AZW3 文件"
 	case errMissingContainer, errMissingOPF:
 		return "EPUB 结构不完整，找不到书籍内容"
 	case errBadPackage:
@@ -249,15 +267,77 @@ func importErrorMessage(err error) string {
 	return "导入失败"
 }
 
-func importOne(path string) (Book, error) {
-	if extensionLower(path) != ".epub" {
-		return Book{}, errNotEpub
+// parseBookFile 按扩展名解析书籍文件。MOBI/AZW3 先转成 EPUB 字节流，
+// 用临时文件走 parseEpub，第二个返回值是转换出的 EPUB（落库用）；
+// EPUB 时第二个返回值为 nil，直接落原文件。
+func parseBookFile(path string) (*epubParsed, []byte, error) {
+	switch extensionLower(path) {
+	case ".epub":
+		parsed, err := parseEpub(path)
+		return parsed, nil, err
+	case ".mobi", ".azw3", ".prc", ".azw":
+		epubBytes, err := convertMobiFile(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		tmp, err := os.CreateTemp("", "bookdesk-import-*.epub")
+		if err != nil {
+			return nil, nil, err
+		}
+		tmpPath := tmp.Name()
+		defer os.Remove(tmpPath)
+		if _, err := tmp.Write(epubBytes); err != nil {
+			tmp.Close()
+			return nil, nil, err
+		}
+		if err := tmp.Close(); err != nil {
+			return nil, nil, err
+		}
+		parsed, err := parseEpub(tmpPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		return parsed, epubBytes, nil
 	}
-	parsed, err := parseEpub(path)
+	return nil, nil, errNotEpub
+}
+
+// importOne 导入单个文件并落库。MOBI/AZW3 落库的是转换后的 EPUB，
+// 阅读体验和 EPUB 完全一致。
+func importOne(path string) (Book, error) {
+	switch extensionLower(path) {
+	case ".epub":
+		parsed, err := parseEpub(path)
+		if err != nil {
+			return Book{}, err
+		}
+		return saveParsedBook(path, parsed)
+	case ".mobi", ".azw3", ".prc", ".azw":
+		parsed, epubBytes, err := parseBookFile(path)
+		if err != nil {
+			return Book{}, err
+		}
+		return saveParsedEpubBytes(parsed, epubBytes)
+	}
+	return Book{}, errNotEpub
+}
+
+// saveParsedEpubBytes 把转换出的 EPUB 字节落成 book.epub 并入库。
+func saveParsedEpubBytes(parsed *epubParsed, epubBytes []byte) (Book, error) {
+	tmp, err := os.CreateTemp("", "bookdesk-save-*.epub")
 	if err != nil {
 		return Book{}, err
 	}
-	return saveParsedBook(path, parsed)
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(epubBytes); err != nil {
+		tmp.Close()
+		return Book{}, err
+	}
+	if err := tmp.Close(); err != nil {
+		return Book{}, err
+	}
+	return saveParsedBook(tmpPath, parsed)
 }
 
 func saveParsedBook(path string, parsed *epubParsed) (Book, error) {
@@ -351,6 +431,12 @@ func migrateTextIndex() error {
 
 func (Library) List(ctx context.Context) ([]Book, error) {
 	return listBooks()
+}
+
+// DeleteBook 从书架删除一本书：正文索引、划线、阅读进度一并清掉，
+// books/<id> 目录整个移除；引用这本书的摘录卡片保留。
+func (Library) DeleteBook(ctx context.Context, bookID string) error {
+	return deleteBook(bookID)
 }
 
 // SetCollection 把一本书放进书架收藏；空字符串表示移出收藏。

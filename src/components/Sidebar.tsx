@@ -6,6 +6,7 @@ import {
   FolderInput,
   LayoutGrid,
   Plus,
+  Trash2,
 } from "lucide-react";
 import { coverSrc, type LibraryBook } from "./LibraryDrawer";
 import type { BoardOption } from "./TopBar";
@@ -21,6 +22,7 @@ interface Props {
   onSetCollection: (bookId: string, collection: string) => void;
   onSetFolder: (boardId: string, folder: string) => void;
   onImport: () => void;
+  onDelete: (book: LibraryBook) => void;
 }
 
 interface Group<T> {
@@ -117,6 +119,7 @@ export default function Sidebar({
   onSetCollection,
   onSetFolder,
   onImport,
+  onDelete,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [moveOpen, setMoveOpen] = useState<string | null>(null);
@@ -143,13 +146,13 @@ export default function Sidebar({
           <header className="sidebar-head">
             <span className="sidebar-head-title">书架</span>
             <span className="sidebar-count">{books.length}</span>
-            <button className="sidebar-add" title="导入 EPUB" onClick={onImport}>
+            <button className="sidebar-add" title="导入电子书" onClick={onImport}>
               <Plus size={14} />
             </button>
           </header>
 
           {bookGroups.length === 0 ? (
-            <p className="sidebar-empty">还没有书，导入一本 EPUB 开始。</p>
+            <p className="sidebar-empty">还没有书，导入一本电子书开始。</p>
           ) : (
             bookGroups.map((group) => {
               const key = `book:${group.name}`;
@@ -203,6 +206,12 @@ export default function Sidebar({
                                 }
                               >
                                 <FolderInput size={13} />
+                              </button>
+                              <button
+                                title="从书架删除"
+                                onClick={() => onDelete(book)}
+                              >
+                                <Trash2 size={13} />
                               </button>
                             </span>
                             {moveOpen === moveKey ? (
