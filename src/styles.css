@@ -1237,6 +1237,20 @@ button:disabled {
   word-break: break-word;
 }
 
+.reader-state .reader-retry {
+  padding: 4px 14px;
+  border: 1px solid var(--line, #ddd8cc);
+  border-radius: 999px;
+  background: var(--paper, #fffefb);
+  color: var(--ink-2, #55503f);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.reader-state .reader-retry:hover {
+  background: var(--paper-2, #f6f2e8);
+}
+
 .spin {
   animation: spin 1s linear infinite;
 }

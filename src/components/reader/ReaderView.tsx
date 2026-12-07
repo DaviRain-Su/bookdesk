@@ -454,6 +454,9 @@ export default function ReaderView({
               <TriangleAlert size={18} />
               <span>无法打开这本书</span>
               <small>{reader.error}</small>
+              <button className="reader-retry" onClick={reader.retry}>
+                重试
+              </button>
             </div>
           ) : null}
           {reader.selection ? (
