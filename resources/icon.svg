@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FCF9F1"/>
+      <stop offset="1" stop-color="#F0E7D5"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="deskShade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3A342A" stop-opacity="0"/>
+      <stop offset="1" stop-color="#3A342A" stop-opacity=".055"/>
+    </linearGradient>
+    <linearGradient id="gutterL" x1="1" y1="0" x2="0" y2="0">
+      <stop offset="0" stop-color="#4A4438" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#4A4438" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="gutterR" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#4A4438" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#4A4438" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadowBig" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="12" stdDeviation="18" flood-color="#3A342A" flood-opacity=".14"/>
+    </filter>
+    <filter id="shadowSmall" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#3A342A" flood-opacity=".15"/>
+    </filter>
+    <clipPath id="squircle">
+      <rect x="0" y="0" width="1024" height="1024" rx="232"/>
+    </clipPath>
+  </defs>
+
+  <!-- 底：纸色圆角方 -->
+  <g clip-path="url(#squircle)">
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#bg)"/>
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#sheen)"/>
+    <rect x="0" y="700" width="1024" height="324" fill="url(#deskShade)"/>
+  </g>
+  <rect x="3" y="3" width="1018" height="1018" rx="229" fill="none" stroke="#23221E" stroke-opacity=".06" stroke-width="5"/>
+
+  <!-- 书组整体在纸面上居中略偏下 -->
+  <g transform="translate(30 50)">
+  <!-- 后层：斜放的书（绿色封面） -->
+  <g transform="rotate(-10 428 346)" filter="url(#shadowSmall)">
+    <rect x="273" y="126" width="310" height="440" rx="20" fill="#FFFDF5"/>
+    <rect x="263" y="116" width="330" height="460" rx="20" fill="#2F6B52"/>
+    <rect x="573" y="128" width="12" height="436" rx="6" fill="#E7F0EA" opacity=".55"/>
+    <rect x="300" y="184" width="212" height="8" rx="4" fill="#E7F0EA" opacity=".35"/>
+    <rect x="300" y="208" width="146" height="8" rx="4" fill="#E7F0EA" opacity=".25"/>
+  </g>
+
+  <!-- 前层：摊开的书（连体页，外四角圆角） -->
+  <g filter="url(#shadowBig)">
+    <!-- 书页厚度（下缘叠层） -->
+    <path d="M298 397 Q298 381 314 381 H710 Q726 381 726 397 V761 Q726 777 710 777 H314 Q298 777 298 761 Z" fill="#E2D8C2"/>
+    <path d="M298 390 Q298 374 314 374 H710 Q726 374 726 390 V754 Q726 770 710 770 H314 Q298 770 298 754 Z" fill="#F1EADA"/>
+    <!-- 页面 -->
+    <path d="M298 386 Q298 370 314 370 H710 Q726 370 726 386 V738 Q726 754 710 754 H314 Q298 754 298 738 Z" fill="#FFFEF9"/>
+    <!-- 中缝 -->
+    <rect x="486" y="370" width="26" height="384" fill="url(#gutterL)"/>
+    <rect x="512" y="370" width="26" height="384" fill="url(#gutterR)"/>
+    <line x1="512" y1="372" x2="512" y2="752" stroke="#B8AE99" stroke-opacity=".45" stroke-width="2"/>
+    <!-- 页顶高光（避开书签） -->
+    <rect x="318" y="374" width="166" height="3" rx="1.5" fill="#FFFFFF" opacity=".65"/>
+    <rect x="540" y="374" width="168" height="3" rx="1.5" fill="#FFFFFF" opacity=".65"/>
+    <!-- 左页文字行 -->
+    <g stroke="#B5AD9A" stroke-width="15" stroke-linecap="round">
+      <line x1="330" y1="432" x2="478" y2="432"/>
+      <line x1="330" y1="474" x2="470" y2="474"/>
+      <line x1="330" y1="516" x2="472" y2="516"/>
+      <line x1="330" y1="558" x2="426" y2="558"/>
+      <line x1="330" y1="600" x2="394" y2="600"/>
+      <line x1="330" y1="642" x2="452" y2="642"/>
+    </g>
+    <!-- 左页高亮行 -->
+    <rect x="324" y="680" width="150" height="26" rx="13" fill="#F1E3A6"/>
+    <!-- 右页文字行 -->
+    <g stroke="#B5AD9A" stroke-width="15" stroke-linecap="round">
+      <line x1="546" y1="432" x2="694" y2="432"/>
+      <line x1="546" y1="474" x2="678" y2="474"/>
+      <line x1="546" y1="516" x2="666" y2="516"/>
+      <line x1="546" y1="558" x2="694" y2="558"/>
+      <line x1="546" y1="600" x2="610" y2="600"/>
+      <line x1="546" y1="642" x2="648" y2="642"/>
+      <line x1="546" y1="680" x2="606" y2="680"/>
+    </g>
+    <!-- 书签丝带（从中缝垂出） -->
+    <path d="M494 402 H530 V690 L512 662 L494 690 Z" fill="#2F6B52" filter="url(#shadowSmall)"/>
+  </g>
+  </g>
+</svg>
