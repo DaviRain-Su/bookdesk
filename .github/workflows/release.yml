@@ -16,6 +16,9 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # release notes 取自 annotated tag 的 message，需要把 tags 拉下来
+          fetch-depth: 0
 
       - uses: actions/setup-go@v5
         with:
