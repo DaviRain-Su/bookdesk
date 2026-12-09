@@ -112,25 +112,122 @@ func TestAICardOriginRoundTrip(t *testing.T) {
 	if reader == nil || deref(reader.Origin) != "" {
 		t.Fatalf("reader card was rewritten: %+v", reader)
 	}
-	if _, err := d.Execute(context.Background(),
-		`INSERT INTO cards (id, type, title, body, origin, created_at, updated_at) VALUES (?, 'text', '问 AI', ?, 'ai', 1, 1)`,
-		"wrong-row", "问：读者的问题\n\n答：读者自己写的"); err != nil {
+}
+
+func TestAIOriginUndoRunsOnceAndKeepsCardsOffTheCanvas(t *testing.T) {
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "问：旧问题\n\n答：旧回答"
+	insert := func(id, title, origin string) {
+		t.Helper()
+		if _, err := d.Execute(context.Background(),
+			`INSERT INTO cards (id, type, title, body, quote, origin, source_book_id, created_at, updated_at) VALUES (?, 'text', ?, ?, ?, ?, 'book-undo', 1, 1)`,
+			id, title, body, "引文"+id, origin); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("off-board", "AI 解释", "ai")
+	insert("unsaved", "AI 解释", "ai")
+	insert("on-canvas", "AI 解释", "ai")
+	insert("reader-note", "问 AI", "ai")
+	insert("renamed-note", "读书笔记", "ai")
+	if err := saveBoard(BoardData{ID: "empty", Name: "空", NodesJSON: "[]", UpdatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveBoard(BoardData{
+		ID: "ai-board", Name: "画布", UpdatedAt: 1,
+		NodesJSON: `[{"id":"a","data":{"kind":"ai","cardId":"on-canvas"}}]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveBoard(BoardData{
+		ID: "notes", Name: "笔记", UpdatedAt: 1,
+		NodesJSON: `[{"id":"r","data":{"kind":"text","cardId":"reader-note"}},{"id":"n","data":{"kind":"text","cardId":"renamed-note"}}]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 空库打开时迁移已经记过「做过了」。这里模拟升级一台已经有卡片的旧库。
+	if err := deleteSetting(settingAIOriginUndo); err != nil {
 		t.Fatal(err)
 	}
 	if err := backfillAICardOrigins(d); err != nil {
 		t.Fatal(err)
 	}
-	cards, err = listCards()
+	originOf := func(id string) string {
+		t.Helper()
+		cards, err := listCards()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, card := range cards {
+			if card.ID == id {
+				return deref(card.Origin)
+			}
+		}
+		t.Fatalf("missing card %s", id)
+		return ""
+	}
+	if originOf("off-board") != "ai" || originOf("unsaved") != "ai" || originOf("on-canvas") != "ai" {
+		t.Fatal("an AI card that is not a reader note lost its marker")
+	}
+	if originOf("reader-note") != "" {
+		t.Fatal("a reader note mis-tagged by the old heuristic was not restored")
+	}
+	if originOf("renamed-note") != "ai" {
+		t.Fatal("a renamed card was cleared with the old heuristic")
+	}
+	book := Book{ID: "book-undo", Title: "书"}
+	cards, err := listCards()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, card := range cards {
-		if card.ID == "wrong-row" && deref(card.Origin) != "" {
-			t.Fatalf("a reader card marked by the old heuristic stayed AI: %+v", card)
+	items := collectShareItems(book, nil, cards)
+	exported := map[string]bool{}
+	for _, item := range items {
+		exported[item.ID] = true
+	}
+	for _, id := range []string{"card:off-board", "card:unsaved", "card:on-canvas", "card:renamed-note"} {
+		if exported[id] {
+			t.Fatalf("%s was exported as a reader note: %+v", id, items)
 		}
-		if card.ID == "legacy-row" && deref(card.Origin) != "ai" {
-			t.Fatalf("canvas ai card was cleared: %+v", card)
-		}
+	}
+	if !exported["card:reader-note"] {
+		t.Fatalf("restored reader note was not exported: %+v", items)
+	}
+	if err := deleteBoard("ai-board"); err != nil {
+		t.Fatal(err)
+	}
+	if err := backfillAICardOrigins(d); err != nil {
+		t.Fatal(err)
+	}
+	if originOf("on-canvas") != "ai" || originOf("off-board") != "ai" || originOf("unsaved") != "ai" {
+		t.Fatal("deleting the canvas or running startup again cleared an AI card")
+	}
+	insert("late-reader", "问 AI", "ai")
+	if err := saveBoard(BoardData{
+		ID: "late", Name: "后来", UpdatedAt: 2,
+		NodesJSON: `[{"id":"l","data":{"kind":"text","cardId":"late-reader"}}]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := backfillAICardOrigins(d); err != nil {
+		t.Fatal(err)
+	}
+	if originOf("late-reader") != "ai" {
+		t.Fatal("the one-time undo ran again on the next startup")
 	}
 }
 

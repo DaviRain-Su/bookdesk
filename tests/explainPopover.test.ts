@@ -14,7 +14,13 @@ import {
   retainAskTurn,
   sessionKeyFor,
 } from "../src/lib/useAskSession";
-import { chooseVisibleText, frameVisibleWindow, pageEdgeProbePoints, visibleProbePoint } from "../src/lib/visiblePage";
+import {
+  chooseVisibleText,
+  frameVisibleWindow,
+  pageEdgeProbePoints,
+  preferLaterEnd,
+  visibleProbePoint,
+} from "../src/lib/visiblePage";
 import { canSaveAiCard } from "../src/lib/aiCard";
 import { chatSessionKey } from "../src/lib/chatSession";
 import { outboundAskMode, unclaimedRetainMs } from "../src/lib/useAskSession";
@@ -230,6 +236,28 @@ test("page-end probe stays inside the page", () => {
     expect(point.y).toBeGreaterThan(view.top);
     expect(point.y).toBeLessThan(view.bottom);
   }
+  const horizontal = pageEdgeProbePoints(view, false);
+  const horizontalEnd = visibleProbePoint(view, "end", false);
+  expect(horizontal).toHaveLength(4);
+  expect(horizontal.some((point) => point.x !== horizontalEnd.x && point.y === horizontalEnd.y)).toBe(true);
+  const vertical = pageEdgeProbePoints(view, true);
+  const verticalEnd = visibleProbePoint(view, "end", true);
+  expect(vertical).toHaveLength(4);
+  for (const point of vertical) {
+    expect(point.x).toBe(verticalEnd.x);
+    expect(point.y).toBeGreaterThan(view.top);
+    expect(point.y).toBeLessThan(view.bottom);
+  }
+  const probe = (end: number) => ({
+    end,
+    compareBoundaryPoints(how: number, other: { end: number }) {
+      expect(how).toBe(2);
+      return end - other.end;
+    },
+  });
+  const later = preferLaterEnd(probe(2), probe(9));
+  expect(later.end).toBe(9);
+  expect(preferLaterEnd(probe(9), probe(2)).end).toBe(9);
 });
 
 test("a failed highlight does not still create the AI card", () => {

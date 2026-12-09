@@ -355,26 +355,34 @@ func cutToByteLimit(text string, limit int) string {
 }
 
 func firstParagraphs(text string, n int) string {
-	chunks := pageUnits(text)
+	chunks := newlineParagraphs(text)
 	if len(chunks) > n {
 		chunks = chunks[:n]
 	}
 	return cutToByteLimit(strings.Join(chunks, "\n"), 900)
 }
 
+// pageNeedle 相信一页以内的文字。真实客户端会把空白压成空格，一页里没有换行，
+// 不能按句号当成很多段。只有客户端交来的换行分段超过一页，或整段长过一页，才截短。
 func pageNeedle(visible string) string {
 	visible = strings.TrimSpace(visible)
 	if visible == "" {
 		return ""
 	}
-	units := pageUnits(visible)
-	if len(units) > maxPageUnits || len(visible) > maxTrustedPageBytes {
+	paragraphs := newlineParagraphs(visible)
+	if len(paragraphs) > maxPageUnits {
 		return firstParagraphs(visible, maxPageUnits)
+	}
+	if len(visible) > maxTrustedPageBytes {
+		if len(paragraphs) > 1 {
+			return firstParagraphs(visible, maxPageUnits)
+		}
+		return cutToByteLimit(visible, maxTrustedPageBytes)
 	}
 	return visible
 }
 
-func pageUnits(text string) []string {
+func newlineParagraphs(text string) []string {
 	parts := strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' })
 	var chunks []string
 	for _, part := range parts {
@@ -383,14 +391,8 @@ func pageUnits(text string) []string {
 			chunks = append(chunks, part)
 		}
 	}
-	if len(chunks) <= 1 {
-		chunks = nil
-		for _, part := range strings.Split(text, "。") {
-			part = strings.TrimSpace(part)
-			if part != "" {
-				chunks = append(chunks, part)
-			}
-		}
+	if len(chunks) == 0 && strings.TrimSpace(text) != "" {
+		return []string{strings.TrimSpace(text)}
 	}
 	return chunks
 }
@@ -1095,8 +1097,9 @@ func forgetReadingSession(scoped string) {
 var (
 	readingSessionMu  sync.Mutex
 	lastScopedSession = map[string]string{}
-	// readingSessionHook 只给测试用：调用时已经拿着 readingSessionMu。
+	// readingSessionHook 和 afterFurthestRead 只给测试用，调用时已经拿着 readingSessionMu。
 	readingSessionHook func()
+	afterFurthestRead  func()
 )
 
 func bindReadingSession(base, bookID string, spine int64, allowFuture bool, visible string) string {
@@ -1123,6 +1126,9 @@ func bindReadingSession(base, bookID string, spine int64, allowFuture bool, visi
 		return scoped
 	}
 	furthest, found, corrupt := readFurthest(scoped)
+	if afterFurthestRead != nil {
+		afterFurthestRead()
+	}
 	forget := false
 	if !found || corrupt {
 		forget = readingSessionExists(scoped)

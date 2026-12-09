@@ -537,7 +537,7 @@ func TestWholeChapterVisibleTextDoesNotSendTheEnding(t *testing.T) {
 	if strings.Contains(excerpt, marker) {
 		t.Fatalf("visible page excerpt kept the ending: len=%d", len(excerpt))
 	}
-	if len(excerpt) > maxVisibleBytes {
+	if len(excerpt) > maxTrustedPageBytes {
 		t.Fatalf("visible excerpt longer than one page: %d", len(excerpt))
 	}
 }
@@ -965,6 +965,28 @@ func openChatFixture(t *testing.T, bookID string, chapters []ChapterRow) *[]stri
 	return &bodies
 }
 
+func TestSingleLineVisiblePageIsNotCutIntoSentences(t *testing.T) {
+	var b strings.Builder
+	for i := 1; i <= 20; i++ {
+		if i > 1 {
+			b.WriteByte(' ')
+		}
+		fmt.Fprintf(&b, "第%d句是这一页能看见的普通内容。", i)
+	}
+	b.WriteString(" PAGEENDMARK")
+	visible := b.String()
+	if strings.Contains(visible, "\n") {
+		t.Fatal("fixture has a newline")
+	}
+	if len(visible) > maxTrustedPageBytes {
+		t.Fatalf("fixture is longer than one page: %d", len(visible))
+	}
+	got := pageNeedle(visible)
+	if !strings.Contains(got, "第14句") || !strings.Contains(got, "第20句") || !strings.Contains(got, "PAGEENDMARK") {
+		t.Fatalf("single-line page was truncated to %d bytes: %q", len(got), got)
+	}
+}
+
 func TestManyShortParagraphsAreNotTrustedAsOnePage(t *testing.T) {
 	parts := make([]string, 40)
 	for i := range parts {
@@ -992,6 +1014,11 @@ func TestLocateVisibleAcceptsConvertedHanAndHeadFallback(t *testing.T) {
 	start, ok := locateVisible(chapter, "第一页开头是書。")
 	if !ok || start != 0 {
 		t.Fatalf("traditional page did not locate in the simplified chapter: %d %v", start, ok)
+	}
+	traditionalChapter := "第一页开头是書。后面还有正文。"
+	simplifiedPage, simplifiedOK := locateVisible(traditionalChapter, "第一页开头是书。")
+	if !simplifiedOK || simplifiedPage != 0 {
+		t.Fatalf("simplified page did not locate in the traditional chapter: %d %v", simplifiedPage, simplifiedOK)
 	}
 	head := firstRunes(page, 24)
 	got, ok := locateVisible(chapter, head+"不在章节里的尾巴")
@@ -1157,6 +1184,86 @@ func TestReadingSessionFurthestIsLocked(t *testing.T) {
 		t.Fatal("second request did not enter after the lock was released")
 	}
 	<-doneA
+}
+
+func TestFailClosedSeesStoredSessions(t *testing.T) {
+	openReadingBook(t, "book-fc", "第一页开头普通句子。"+strings.Repeat("中", 20))
+	base := "ask:book-fc:0:here:x"
+	clearReadingBase(base)
+	scoped := bindReadingSession(base, "book-fc", 0, false, "第一页开头普通句子。")
+	page := "第一页开头普通句子。"
+
+	builtinForget(scoped)
+	if err := deleteSetting(settingReadFurthest + "\x1f" + scoped); err != nil {
+		t.Fatal(err)
+	}
+	builtinRemember(scoped, "问", "ONLYMEM")
+	clearReadingBase(base)
+	bindReadingSession(base, "book-fc", 0, false, page)
+	if len(builtinSession(scoped)) != 0 {
+		t.Fatal("missing furthest record left the in-memory chat")
+	}
+
+	if err := deleteSetting(settingReadFurthest + "\x1f" + scoped); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingPiPrefix+"\x1f"+scoped, "pi-only"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingCodexPrefix+"\x1f"+scoped, "codex-only"); err != nil {
+		t.Fatal(err)
+	}
+	clearReadingBase(base)
+	bindReadingSession(base, "book-fc", 0, false, "")
+	if storedSessionID(nativePi, scoped) != "" || storedSessionID(nativeCodex, scoped) != "" {
+		t.Fatal("empty page left the stored Pi or Codex session")
+	}
+
+	if err := setSetting(acpSessionSettingKey("fake-agent", scoped), "acp-only"); err != nil {
+		t.Fatal(err)
+	}
+	clearReadingBase(base)
+	bindReadingSession(base, "book-fc", 0, false, "")
+	if storedACPSession("fake-agent", scoped) != "" {
+		t.Fatal("empty page left the stored ACP session")
+	}
+}
+
+func TestFurthestReadStaysLocked(t *testing.T) {
+	openReadingBook(t, "book-lock2", "第一页开头普通句子。")
+	base := "chat:book-lock2:甲"
+	clearReadingBase(base)
+	first := make(chan struct{})
+	release := make(chan struct{})
+	second := make(chan struct{})
+	var n atomic.Int32
+	afterFurthestRead = func() {
+		if n.Add(1) == 1 {
+			close(first)
+			<-release
+			return
+		}
+		close(second)
+	}
+	t.Cleanup(func() { afterFurthestRead = nil })
+	go func() {
+		bindReadingSession(base, "book-lock2", 0, false, "第一页开头普通句子。")
+	}()
+	<-first
+	go func() {
+		bindReadingSession(base, "book-lock2", 0, false, "第一页开头普通句子。")
+	}()
+	select {
+	case <-second:
+		t.Fatal("second furthest read ran while the first still held the lock")
+	case <-time.After(80 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-second:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second furthest read did not run after the lock was released")
+	}
 }
 
 func openReadingBook(t *testing.T, bookID, chapter string) string {

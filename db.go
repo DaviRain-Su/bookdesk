@@ -712,17 +712,25 @@ func setHighlightColor(id, color string) error {
 	return err
 }
 
-// backfillAICardOrigins 只给画布上 kind 为 ai 的旧卡片补 origin。
-// 读者自己写的「问 AI」笔记不会被改，已经标过的卡片也不会在每次启动时再写一遍。
+const settingAIOriginUndo = "migration.aiCardOriginUndo"
+
+// backfillAICardOrigins 给画布上 kind 为 ai 的旧卡片补 origin。
+// 78fe58a 曾按标题把读者笔记标成 ai。那个清除只跑一次，而且只处理画布上
+// 明确不是 ai 节点的笔记，不会因为卡片暂时不在画布上就清掉真正的 AI 卡。
 func backfillAICardOrigins(d *sqlite.DB) error {
 	rows, err := d.Query(context.Background(), "SELECT nodes_json FROM whiteboards")
 	if err != nil {
 		return err
 	}
 	seen := map[string]struct{}{}
+	readerNotes := map[string]struct{}{}
 	for _, row := range rows.Values {
-		for _, id := range aiCardIDsInNodes(asString(row[0])) {
+		raw := asString(row[0])
+		for _, id := range aiCardIDsInNodes(raw) {
 			seen[id] = struct{}{}
+		}
+		for _, id := range readerNoteCardIDs(raw) {
+			readerNotes[id] = struct{}{}
 		}
 	}
 	for id := range seen {
@@ -730,22 +738,47 @@ func backfillAICardOrigins(d *sqlite.DB) error {
 			return err
 		}
 	}
-	// 78fe58a 曾按标题把读者自己的「问 AI」笔记标成 ai。那一版没有发布。
-	// 画布上不是 kind:ai 的，把这个误标清掉。
-	cards, err := d.Query(context.Background(), `SELECT id FROM cards WHERE origin = 'ai' AND title IN ('AI 解释', '问 AI', 'AI 翻译') AND body LIKE '%问：%' AND body LIKE '%答：%'`)
+	done, err := getSettingDB(d, settingAIOriginUndo)
 	if err != nil {
 		return err
 	}
-	for _, row := range cards.Values {
-		id := asString(row[0])
+	if done != nil && strings.TrimSpace(*done) == "1" {
+		return nil
+	}
+	for id := range readerNotes {
 		if _, ok := seen[id]; ok {
 			continue
 		}
-		if _, err := d.Execute(context.Background(), `UPDATE cards SET origin = NULL WHERE id = ?`, id); err != nil {
+		if _, err := d.Execute(context.Background(), `UPDATE cards SET origin = NULL WHERE id = ? AND origin = 'ai' AND title IN ('AI 解释', '问 AI', 'AI 翻译') AND body LIKE '%问：%' AND body LIKE '%答：%'`, id); err != nil {
 			return err
 		}
 	}
-	return nil
+	return setSettingDB(d, settingAIOriginUndo, "1")
+}
+
+func readerNoteCardIDs(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var nodes []struct {
+		Data struct {
+			CardID string `json:"cardId"`
+			Kind   string `json:"kind"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(raw), &nodes); err != nil {
+		return nil
+	}
+	var ids []string
+	for _, node := range nodes {
+		id := strings.TrimSpace(node.Data.CardID)
+		if id == "" || node.Data.Kind == "ai" {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func aiCardIDsInNodes(raw string) []string {

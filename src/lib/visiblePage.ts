@@ -71,6 +71,17 @@ export function pageEdgeProbePoints(view: ClientWindow, vertical: boolean): { x:
   return points;
 }
 
+const rangeEndToEnd = 2;
+
+/** 两个探针里保留文档顺序更靠后的那个。 */
+export function preferLaterEnd<T extends { compareBoundaryPoints(how: number, source: T): number }>(
+  best: T | null,
+  hit: T,
+): T {
+  if (!best || hit.compareBoundaryPoints(rangeEndToEnd, best) > 0) return hit;
+  return best;
+}
+
 function furthestCaret(
   doc: Document,
   points: { x: number; y: number }[],
@@ -80,9 +91,7 @@ function furthestCaret(
   for (const point of points) {
     const hit = doc.caretRangeFromPoint(point.x, point.y);
     if (!hit) continue;
-    if (!best || hit.compareBoundaryPoints(Range.END_TO_END, best) > 0) {
-      best = hit;
-    }
+    best = preferLaterEnd(best, hit);
   }
   return best;
 }
