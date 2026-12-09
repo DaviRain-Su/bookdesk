@@ -382,6 +382,91 @@ func TestOpenAICompatReusesConnections(t *testing.T) {
 	}
 }
 
+func TestOpenAICompatTruncatedContentIsNotComplete(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"半截\"},\"finish_reason\":\"length\"}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	reply := (openaiCompatProvider{}).Stream(context.Background(), nil, "turn-oai-cut-text", ChatRequest{
+		BaseURL: srv.URL + "/v1", Model: "local",
+		Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+	})
+	if reply.OK || !strings.Contains(reply.Text, "半截") || !strings.Contains(reply.Message, "截断") {
+		t.Fatalf("truncated content was treated as a complete answer: %+v", reply)
+	}
+}
+
+func TestWatchdogJoinedBeforeStreamReturns(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	released := false
+	prev := openAIWatchdogStart
+	openAIWatchdogStart = func() {
+		close(entered)
+		<-release
+	}
+	defer func() {
+		openAIWatchdogStart = prev
+		if !released {
+			close(release)
+		}
+	}()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	done := make(chan ChatReply, 1)
+	go func() {
+		done <- (openaiCompatProvider{}).Stream(context.Background(), nil, "turn-oai-join", ChatRequest{
+			BaseURL: srv.URL + "/v1", Model: "local",
+			Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+		})
+	}()
+	<-entered
+	select {
+	case reply := <-done:
+		t.Fatalf("Stream returned before the watchdog exited: %+v", reply)
+	case <-time.After(80 * time.Millisecond):
+	}
+	released = true
+	close(release)
+	reply := <-done
+	if !reply.OK || reply.Text != "ok" {
+		t.Fatalf("joined request failed: %+v", reply)
+	}
+}
+
+func TestWatchdogResetKeepsTheLocalTimeout(t *testing.T) {
+	prev := openAIIdleTimeout
+	openAIIdleTimeout = time.Hour
+	defer func() { openAIIdleTimeout = prev }()
+	started := make(chan struct{})
+	prevHook := openAIWatchdogStart
+	openAIWatchdogStart = func() { close(started) }
+	defer func() { openAIWatchdogStart = prevHook }()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-started
+		openAIIdleTimeout = 20 * time.Millisecond
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"还在\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		time.Sleep(200 * time.Millisecond)
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	reply := (openaiCompatProvider{}).Stream(context.Background(), nil, "turn-oai-local-idle", ChatRequest{
+		BaseURL: srv.URL + "/v1", Model: "local",
+		Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+	})
+	if !reply.OK || reply.Text != "还在" {
+		t.Fatalf("watchdog reset read the global timeout: %+v", reply)
+	}
+}
+
 func countFDs(t *testing.T) int {
 	t.Helper()
 	entries, err := os.ReadDir("/proc/self/fd")

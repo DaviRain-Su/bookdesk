@@ -112,6 +112,26 @@ func TestAICardOriginRoundTrip(t *testing.T) {
 	if reader == nil || deref(reader.Origin) != "" {
 		t.Fatalf("reader card was rewritten: %+v", reader)
 	}
+	if _, err := d.Execute(context.Background(),
+		`INSERT INTO cards (id, type, title, body, origin, created_at, updated_at) VALUES (?, 'text', '问 AI', ?, 'ai', 1, 1)`,
+		"wrong-row", "问：读者的问题\n\n答：读者自己写的"); err != nil {
+		t.Fatal(err)
+	}
+	if err := backfillAICardOrigins(d); err != nil {
+		t.Fatal(err)
+	}
+	cards, err = listCards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, card := range cards {
+		if card.ID == "wrong-row" && deref(card.Origin) != "" {
+			t.Fatalf("a reader card marked by the old heuristic stayed AI: %+v", card)
+		}
+		if card.ID == "legacy-row" && deref(card.Origin) != "ai" {
+			t.Fatalf("canvas ai card was cleared: %+v", card)
+		}
+	}
 }
 
 func TestAICardsStayOutOfShareExport(t *testing.T) {

@@ -67,8 +67,11 @@ type openAIStreamChunk struct {
 }
 
 // 本地慢模型可以很久才吐完，但不能一直没有任何字节。空闲超时，而不是整段请求 5 分钟。
-// 测试可以改这个值；Stream 开头会抄进局部变量，看门狗不再读它。
+// 测试可以改这个值；Stream 开头会抄进局部变量，看门狗重置时不再读它。
 var openAIIdleTimeout = 5 * time.Minute
+
+// openAIWatchdogStart 只给测试用。看门狗一启动就调用，Stream 会等到它返回。
+var openAIWatchdogStart func()
 
 // 从默认 Transport 克隆，才能沿用 HTTP(S)_PROXY，并复用连接。
 func newOpenAITransport() *http.Transport {
@@ -186,6 +189,9 @@ func (openaiCompatProvider) Stream(ctx context.Context, win *mygo.Window, turnID
 	watchdog.Add(1)
 	go func() {
 		defer watchdog.Done()
+		if openAIWatchdogStart != nil {
+			openAIWatchdogStart()
+		}
 		timer := time.NewTimer(idle)
 		defer timer.Stop()
 		for {
@@ -334,8 +340,11 @@ func classifyOpenAIEnd(parent context.Context, userStopped, idleFired, sawDone b
 	if idleFired {
 		return classifyOpenAIFailure(parent, false, true, answer)
 	}
-	if strings.TrimSpace(answer) == "" && finishReason == "length" {
-		return ChatReply{OK: false, Message: "模型只返回了未完成的推理，没有给出回答。"}
+	if finishReason == "length" {
+		if strings.TrimSpace(answer) == "" {
+			return ChatReply{OK: false, Message: "模型只返回了未完成的推理，没有给出回答。"}
+		}
+		return ChatReply{OK: false, Text: strings.TrimSpace(answer), Message: "回答被截断了，可能不完整。"}
 	}
 	if !sawDone && finishReason == "" {
 		return incompleteReply(answer)

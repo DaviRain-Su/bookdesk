@@ -56,6 +56,37 @@ export function visibleProbePoint(
   }
 }
 
+/** 沿页尾内侧多取几个点，页底的注音行不会只被角落那一个点漏掉。点都在页内。 */
+export function pageEdgeProbePoints(view: ClientWindow, vertical: boolean): { x: number; y: number }[] {
+  const start = visibleProbePoint(view, "start", vertical);
+  const end = visibleProbePoint(view, "end", vertical);
+  const points = [end];
+  for (const t of [0.25, 0.5, 0.75]) {
+    if (vertical) {
+      points.push({ x: end.x, y: start.y + (end.y - start.y) * t });
+    } else {
+      points.push({ x: start.x + (end.x - start.x) * t, y: end.y });
+    }
+  }
+  return points;
+}
+
+function furthestCaret(
+  doc: Document,
+  points: { x: number; y: number }[],
+  fallback: { x: number; y: number },
+): Range | null {
+  let best = doc.caretRangeFromPoint(fallback.x, fallback.y);
+  for (const point of points) {
+    const hit = doc.caretRangeFromPoint(point.x, point.y);
+    if (!hit) continue;
+    if (!best || hit.compareBoundaryPoints(Range.END_TO_END, best) > 0) {
+      best = hit;
+    }
+  }
+  return best;
+}
+
 /** 只取落在 view 里的文字。view 是文档坐标，不是 iframe 的整章尺寸。 */
 export function textInClientWindow(doc: Document, view: ClientWindow): string {
   const width = view.right - view.left;
@@ -67,7 +98,7 @@ export function textInClientWindow(doc: Document, view: ClientWindow): string {
     const startPoint = visibleProbePoint(view, "start", vertical);
     const endPoint = visibleProbePoint(view, "end", vertical);
     const start = doc.caretRangeFromPoint(startPoint.x, startPoint.y);
-    const end = doc.caretRangeFromPoint(endPoint.x, endPoint.y);
+    const end = furthestCaret(doc, pageEdgeProbePoints(view, vertical), endPoint);
     if (start && end) {
       const range = doc.createRange();
       const ordered = start.compareBoundaryPoints(Range.START_TO_START, end) <= 0;

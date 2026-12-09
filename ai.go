@@ -49,9 +49,10 @@ const (
 	// maxGuardedBytes 封住「本章开头到当前页末尾」。超长时只留靠近当前页的尾部，
 	// 仍然不会带上这一页之后的文字。
 	maxGuardedBytes = 8000
-	// maxTrustedPageBytes 以内的可见文字整段相信，大字号的一页也能放下。
-	// 更长的几乎是整章，只留开头几段。
+	// maxTrustedPageBytes 以内、并且段数不超过一页时，整段相信。
+	// 大字号的一页能放下。段数更多的是整章，只留开头几段。
 	maxTrustedPageBytes = 6000
+	maxPageUnits        = 6
 )
 
 // spoilerGuardInstruction 是每条阅读类系统提示里的固定段。
@@ -354,6 +355,26 @@ func cutToByteLimit(text string, limit int) string {
 }
 
 func firstParagraphs(text string, n int) string {
+	chunks := pageUnits(text)
+	if len(chunks) > n {
+		chunks = chunks[:n]
+	}
+	return cutToByteLimit(strings.Join(chunks, "\n"), 900)
+}
+
+func pageNeedle(visible string) string {
+	visible = strings.TrimSpace(visible)
+	if visible == "" {
+		return ""
+	}
+	units := pageUnits(visible)
+	if len(units) > maxPageUnits || len(visible) > maxTrustedPageBytes {
+		return firstParagraphs(visible, maxPageUnits)
+	}
+	return visible
+}
+
+func pageUnits(text string) []string {
 	parts := strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' })
 	var chunks []string
 	for _, part := range parts {
@@ -371,21 +392,7 @@ func firstParagraphs(text string, n int) string {
 			}
 		}
 	}
-	if len(chunks) > n {
-		chunks = chunks[:n]
-	}
-	return cutToByteLimit(strings.Join(chunks, "\n"), 900)
-}
-
-func pageNeedle(visible string) string {
-	visible = strings.TrimSpace(visible)
-	if visible == "" {
-		return ""
-	}
-	if len(visible) <= maxTrustedPageBytes {
-		return visible
-	}
-	return firstParagraphs(visible, 6)
+	return chunks
 }
 
 // visiblePageExcerpt 是真正附在请求里的「这一页」，同样不超过一页。
@@ -1019,49 +1026,77 @@ func scopedReadingKey(base string, spine int64, allowFuture bool) string {
 	return fmt.Sprintf("%s\x1f%d\x1f%s", base, spine, flag)
 }
 
-func readFurthest(scoped string) int {
+func readFurthest(scoped string) (int, bool, bool) {
 	stored, err := getSetting(settingReadFurthest + "\x1f" + scoped)
 	if err != nil || stored == nil {
-		return -1
+		return 0, false, false
 	}
 	n, err := strconv.Atoi(strings.TrimSpace(*stored))
 	if err != nil {
-		return -1
+		return 0, false, true
 	}
-	return n
+	return n, true, false
 }
 
 func writeFurthest(scoped string, pos int) {
 	_ = setSetting(settingReadFurthest+"\x1f"+scoped, strconv.Itoa(pos))
 }
 
-func visibleOffset(bookID string, spine int64, visible string) (int, bool) {
-	bookID = strings.TrimSpace(bookID)
-	if bookID == "" {
-		return 0, false
-	}
-	row, ok, err := chapterAt(bookID, spine)
-	if err != nil || !ok {
-		return 0, false
-	}
-	needle := strings.TrimSpace(pageNeedle(visible))
+func locateVisible(chapter, visible string) (int, bool) {
+	chapter = toSimplified(chapter)
+	needle := strings.TrimSpace(toSimplified(pageNeedle(visible)))
 	if needle == "" {
 		return 0, false
 	}
-	if start, _, found := findNormalized(row.Text, needle); found {
+	if start, _, found := findNormalized(chapter, needle); found {
 		return start, true
 	}
 	head := strings.TrimSpace(firstRunes(needle, 24))
 	if head == "" {
 		return 0, false
 	}
-	start, _, found := findNormalized(row.Text, head)
+	start, _, found := findNormalized(chapter, head)
 	return start, found
+}
+
+func visibleOffset(bookID string, spine int64, visible string) (int, bool) {
+	bookID = strings.TrimSpace(bookID)
+	if bookID == "" || strings.TrimSpace(visible) == "" {
+		return 0, false
+	}
+	row, ok, err := chapterAt(bookID, spine)
+	if err != nil || !ok {
+		return 0, false
+	}
+	return locateVisible(row.Text, visible)
+}
+
+func readingSessionExists(scoped string) bool {
+	if len(builtinSession(scoped)) > 0 {
+		return true
+	}
+	if storedSessionID(nativePi, scoped) != "" || storedSessionID(nativeCodex, scoped) != "" {
+		return true
+	}
+	acpKillMu.Lock()
+	agent := acpCurrent
+	acpKillMu.Unlock()
+	if agent != nil && cachedSession(agent, scoped) != "" {
+		return true
+	}
+	return settingLikeExists(escapeLike(settingSessionPrefix) + "\x1f%\x1f" + escapeLike(scoped))
+}
+
+func forgetReadingSession(scoped string) {
+	acpForgetSession(scoped)
+	builtinForget(scoped)
 }
 
 var (
 	readingSessionMu  sync.Mutex
 	lastScopedSession = map[string]string{}
+	// readingSessionHook 只给测试用：调用时已经拿着 readingSessionMu。
+	readingSessionHook func()
 )
 
 func bindReadingSession(base, bookID string, spine int64, allowFuture bool, visible string) string {
@@ -1071,23 +1106,33 @@ func bindReadingSession(base, bookID string, spine int64, allowFuture bool, visi
 		logical = "session"
 	}
 	readingSessionMu.Lock()
+	defer readingSessionMu.Unlock()
+	if readingSessionHook != nil {
+		readingSessionHook()
+	}
 	prev := lastScopedSession[logical]
 	lastScopedSession[logical] = scoped
-	readingSessionMu.Unlock()
 	if prev != "" && prev != scoped {
-		acpForgetSession(prev)
-		builtinForget(prev)
+		forgetReadingSession(prev)
 	}
 	pos, posOK := visibleOffset(bookID, spine, visible)
 	if !posOK {
+		if readingSessionExists(scoped) {
+			forgetReadingSession(scoped)
+		}
 		return scoped
 	}
-	furthest := readFurthest(scoped)
-	if furthest >= 0 && pos < furthest {
-		acpForgetSession(scoped)
-		builtinForget(scoped)
+	furthest, found, corrupt := readFurthest(scoped)
+	forget := false
+	if !found || corrupt {
+		forget = readingSessionExists(scoped)
+	} else if pos < furthest {
+		forget = true
 	}
-	if furthest < 0 || pos != furthest {
+	if forget {
+		forgetReadingSession(scoped)
+	}
+	if !found || corrupt || furthest != pos {
 		writeFurthest(scoped, pos)
 	}
 	return scoped

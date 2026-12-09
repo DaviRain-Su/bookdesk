@@ -14,7 +14,7 @@ import {
   retainAskTurn,
   sessionKeyFor,
 } from "../src/lib/useAskSession";
-import { chooseVisibleText, frameVisibleWindow, visibleProbePoint } from "../src/lib/visiblePage";
+import { chooseVisibleText, frameVisibleWindow, pageEdgeProbePoints, visibleProbePoint } from "../src/lib/visiblePage";
 import { canSaveAiCard } from "../src/lib/aiCard";
 import { chatSessionKey } from "../src/lib/chatSession";
 import { outboundAskMode, unclaimedRetainMs } from "../src/lib/useAskSession";
@@ -224,6 +224,12 @@ test("page-end probe stays inside the page", () => {
   expect(start.x).toBeGreaterThan(view.left);
   expect(start.y).toBeGreaterThan(view.top);
   expect(start.x).toBeLessThan(view.right);
+  for (const point of pageEdgeProbePoints(view, false)) {
+    expect(point.x).toBeGreaterThan(view.left);
+    expect(point.x).toBeLessThan(view.right);
+    expect(point.y).toBeGreaterThan(view.top);
+    expect(point.y).toBeLessThan(view.bottom);
+  }
 });
 
 test("a failed highlight does not still create the AI card", () => {

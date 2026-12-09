@@ -730,6 +730,21 @@ func backfillAICardOrigins(d *sqlite.DB) error {
 			return err
 		}
 	}
+	// 78fe58a 曾按标题把读者自己的「问 AI」笔记标成 ai。那一版没有发布。
+	// 画布上不是 kind:ai 的，把这个误标清掉。
+	cards, err := d.Query(context.Background(), `SELECT id FROM cards WHERE origin = 'ai' AND title IN ('AI 解释', '问 AI', 'AI 翻译') AND body LIKE '%问：%' AND body LIKE '%答：%'`)
+	if err != nil {
+		return err
+	}
+	for _, row := range cards.Values {
+		id := asString(row[0])
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		if _, err := d.Execute(context.Background(), `UPDATE cards SET origin = NULL WHERE id = ?`, id); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -957,6 +972,15 @@ func deleteSetting(key string) error {
 }
 
 // deleteSettingsLike 按 LIKE 模式删除设置；pattern 里的 % _ \ 需要调用方自己转义。
+func settingLikeExists(pattern string) bool {
+	d, err := db()
+	if err != nil {
+		return false
+	}
+	rows, err := d.Query(context.Background(), `SELECT key FROM settings WHERE key LIKE ? ESCAPE '\' LIMIT 1`, pattern)
+	return err == nil && len(rows.Values) > 0
+}
+
 func deleteSettingsLike(pattern string) error {
 	d, err := db()
 	if err != nil {
