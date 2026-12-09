@@ -90,6 +90,48 @@ if (total < 2) {
 } else {
   results.ok = true;
 }
+if (results.ok) {
+  host.style.width = "420px";
+  host.style.height = "520px";
+  host.replaceChildren();
+  const spanMarker = "NEXT_PAGE_MARKER";
+  const longBody = `<p>LONGSTART${"前".repeat(1800)}${spanMarker}${"后".repeat(400)}</p>`;
+  const zip2 = new JSZip();
+  zip2.file("mimetype", "application/epub+zip", { compression: "STORE" });
+  zip2.file(
+    "META-INF/container.xml",
+    `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`,
+  );
+  zip2.file(
+    "book.opf",
+    `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">span</dc:identifier><dc:title>跨页</dc:title><dc:language>zh</dc:language></metadata><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>`,
+  );
+  zip2.file(
+    "c.xhtml",
+    `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>跨页</title></head><body>${longBody}</body></html>`,
+  );
+  const book2 = ePub(await zip2.generateAsync({ type: "arraybuffer" }));
+  const rendition2 = book2.renderTo(host, {
+    width: "100%",
+    height: "100%",
+    flow: "paginated",
+    spread: "none",
+    allowScriptedContent: true,
+  });
+  stabilizeRenditionPagination(rendition2);
+  await rendition2.display();
+  const location2 = rendition2.currentLocation();
+  const text2 = visibleTextFromReader(location2, rendition2.getContents(), host);
+  const pages2 = location2?.start?.displayed?.total ?? 0;
+  results.spanPages = pages2;
+  results.spanLength = text2.length;
+  results.spanHasStart = text2.includes("LONGSTART");
+  results.spanHasNext = text2.includes(spanMarker);
+  if (pages2 < 2 || !results.spanHasStart || results.spanHasNext) {
+    results.ok = false;
+    results.error = `跨页段落把下一页算进来了：pages=${pages2} start=${results.spanHasStart} next=${results.spanHasNext} len=${text2.length}`;
+  }
+}
 window.regression = results;
 document.getElementById("results").textContent = JSON.stringify(results);
 } catch (err) {

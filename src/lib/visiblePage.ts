@@ -110,34 +110,16 @@ interface LocatedPage {
   end?: { cfi?: string };
 }
 
-/** 当前页文字。优先用 epub.js 报的本页起止 CFI，对不上再用宿主可视区域去裁。 */
-export function visibleTextFromReader(
-  location: unknown,
-  contents: Contents[],
-  host: HTMLElement,
-): string {
-  const located = location as LocatedPage | null | undefined;
-  const startCfi = located?.start?.cfi ?? "";
-  const endCfi = located?.end?.cfi ?? "";
-  if (startCfi && endCfi && startCfi !== endCfi) {
-    const parts: string[] = [];
-    for (const item of contents) {
-      const text = textBetweenCfis(
-        item.document,
-        (cfi) => {
-          try {
-            return item.range(cfi);
-          } catch {
-            return null;
-          }
-        },
-        startCfi,
-        endCfi,
-      );
-      if (text) parts.push(text);
-    }
-    if (parts.length > 0) return parts.join("\n");
-  }
+/**
+ * 几何裁剪是一页的边界。epub.js 的页尾 CFI 常常指到整个文本节点，
+ * 跨页的那一段会把下一页也算进来。有几何结果时以它为准。
+ */
+export function chooseVisibleText(cfiText: string, geoText: string): string {
+  if (geoText) return geoText;
+  return cfiText;
+}
+
+function geometryText(contents: Contents[], host: HTMLElement): string {
   const hostRect = host.getBoundingClientRect();
   const parts: string[] = [];
   for (const item of contents) {
@@ -150,4 +132,37 @@ export function visibleTextFromReader(
     if (text) parts.push(text);
   }
   return parts.join("\n");
+}
+
+function cfiText(location: unknown, contents: Contents[]): string {
+  const located = location as LocatedPage | null | undefined;
+  const startCfi = located?.start?.cfi ?? "";
+  const endCfi = located?.end?.cfi ?? "";
+  if (!startCfi || !endCfi || startCfi === endCfi) return "";
+  const parts: string[] = [];
+  for (const item of contents) {
+    const text = textBetweenCfis(
+      item.document,
+      (cfi) => {
+        try {
+          return item.range(cfi);
+        } catch {
+          return null;
+        }
+      },
+      startCfi,
+      endCfi,
+    );
+    if (text) parts.push(text);
+  }
+  return parts.join("\n");
+}
+
+/** 当前页文字。几何可见区域优先，避免跨页段落被 CFI 整段算进来。 */
+export function visibleTextFromReader(
+  location: unknown,
+  contents: Contents[],
+  host: HTMLElement,
+): string {
+  return chooseVisibleText(cfiText(location, contents), geometryText(contents, host));
 }

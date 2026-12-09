@@ -48,6 +48,9 @@ const (
 	// maxGuardedBytes 封住「本章开头到当前页末尾」。超长时只留靠近当前页的尾部，
 	// 仍然不会带上这一页之后的文字。
 	maxGuardedBytes = 8000
+	// maxUntrustedPageBytes 用于客户端交来的文字明显超过一页时。
+	// 这时不能再信开头的 3000 字节，那往往已经盖过真实的这一页。
+	maxUntrustedPageBytes = 1400
 )
 
 // spoilerGuardInstruction 是每条阅读类系统提示里的固定段。
@@ -333,11 +336,25 @@ func capToPageEnd(chapter string, end, limit int) string {
 // 用整章去定位会把页尾锚在章末，超长截断再留下结局。多出来的尾巴直接丢掉。
 func pageNeedle(visible string) string {
 	visible = strings.TrimSpace(visible)
-	if visible == "" || len(visible) <= maxVisibleBytes {
+	if visible == "" {
+		return ""
+	}
+	limit := maxVisibleBytes
+	if len(visible) > maxVisibleBytes {
+		limit = maxUntrustedPageBytes
+	}
+	if len(visible) <= limit {
 		return visible
 	}
-	cut := ceilCharBoundary(visible, maxVisibleBytes)
-	return strings.TrimSpace(visible[:cut])
+	end := 0
+	for end < len(visible) {
+		_, size := utf8.DecodeRuneInString(visible[end:])
+		if size <= 0 || end+size > limit {
+			break
+		}
+		end += size
+	}
+	return strings.TrimSpace(visible[:end])
 }
 
 // visiblePageExcerpt 是真正附在请求里的「这一页」，同样不超过一页。
@@ -772,6 +789,7 @@ func (Ai) Chat(ctx context.Context, input ChatInput) (ChatReply, error) {
 	if sessionKey == "" {
 		sessionKey = input.BookID + ":" + input.CharacterName
 	}
+	sessionKey = bindReadingSession(sessionKey, input.CurrentSpineIndex, input.AllowFuture)
 	engine := readSetting(settingEngine, defaultEngine)
 	if engine == "acp" {
 		config := agentConfig()
@@ -954,6 +972,42 @@ func selectionUserMessage(input SelectionAskInput) (system, user string) {
 
 // selectionMemoryText 是写进会话记忆的那一句，不含书页上下文。
 // 追问要记得问答，但不能把上一轮的后文再贴回去。
+// bindReadingSession 把阅读位置和「允许后续章节」写进会话键。
+// 位置后退或关掉后文时，忘掉上一档的 Agent 会话和内置记忆，避免后文留在默认的 ACP 会话里。
+func scopedReadingKey(base string, spine int64, allowFuture bool) string {
+	flag := "here"
+	if allowFuture {
+		flag = "future"
+	}
+	base = strings.TrimSpace(base)
+	if base == "" {
+		base = "session"
+	}
+	return fmt.Sprintf("%s\x1f%d\x1f%s", base, spine, flag)
+}
+
+var (
+	readingSessionMu  sync.Mutex
+	lastScopedSession = map[string]string{}
+)
+
+func bindReadingSession(base string, spine int64, allowFuture bool) string {
+	scoped := scopedReadingKey(base, spine, allowFuture)
+	logical := strings.TrimSpace(base)
+	if logical == "" {
+		logical = "session"
+	}
+	readingSessionMu.Lock()
+	prev := lastScopedSession[logical]
+	lastScopedSession[logical] = scoped
+	readingSessionMu.Unlock()
+	if prev != "" && prev != scoped {
+		acpForgetSession(prev)
+		builtinForget(prev)
+	}
+	return scoped
+}
+
 func selectionMemoryText(input SelectionAskInput) string {
 	q := strings.TrimSpace(input.Question)
 	switch strings.TrimSpace(input.Mode) {
@@ -995,6 +1049,7 @@ func (Ai) Ask(ctx context.Context, input SelectionAskInput) (ChatReply, error) {
 	if sessionKey == "" {
 		sessionKey = "selection-ask"
 	}
+	sessionKey = bindReadingSession(sessionKey, input.CurrentSpineIndex, input.AllowFuture)
 	engine := readSetting(settingEngine, defaultEngine)
 	if engine == "acp" {
 		config := agentConfig()

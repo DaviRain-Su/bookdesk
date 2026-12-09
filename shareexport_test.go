@@ -12,6 +12,79 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
+func TestLegacyAICardWithoutOriginIsNotANote(t *testing.T) {
+	bookID := "book-legacy"
+	book := Book{ID: bookID, Title: "测试书"}
+	cards := []Card{{
+		ID: "old-ai", Type: "text", Title: strPtr("AI 解释"), Quote: strPtr("河上有船"),
+		Body:         strPtr("问：解释这段文字\n\n答：凶手其实是管家"),
+		SourceBookID: &bookID, CreatedAt: 1,
+	}}
+	items := collectShareItems(book, nil, cards)
+	if len(items) != 0 {
+		t.Fatalf("legacy AI card was exported: %+v", items)
+	}
+}
+
+func TestAICardOriginRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatal(err)
+	}
+	origin := "ai"
+	saved, err := (Notes{}).SaveCard(context.Background(), SaveCardInput{
+		Type: "text", Title: strPtr("AI 解释"), Body: strPtr("问：解释\n\n答：回答"),
+		Quote: strPtr("一句"), SourceBookID: strPtr("book-rt"), Origin: &origin,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deref(saved.Origin) != "ai" {
+		t.Fatalf("save did not keep origin: %+v", saved.Origin)
+	}
+	cards, err := listCards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *Card
+	for i := range cards {
+		if cards[i].ID == saved.ID {
+			found = &cards[i]
+		}
+	}
+	if found == nil || deref(found.Origin) != "ai" {
+		t.Fatalf("origin was not read back: %+v", cards)
+	}
+	d, err := db()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Execute(context.Background(),
+		`INSERT INTO cards (id, type, title, body, created_at, updated_at) VALUES (?, 'text', 'AI 解释', ?, 1, 1)`,
+		"legacy-row", "问：旧\n\n答：旧回答"); err != nil {
+		t.Fatal(err)
+	}
+	if err := markLegacyAICards(d); err != nil {
+		t.Fatal(err)
+	}
+	cards, err = listCards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, card := range cards {
+		if card.ID == "legacy-row" && deref(card.Origin) != "ai" {
+			t.Fatalf("legacy row was not marked: %+v", card)
+		}
+	}
+}
+
 func TestAICardsStayOutOfShareExport(t *testing.T) {
 	origin := "ai"
 	bookID := "book-ai"

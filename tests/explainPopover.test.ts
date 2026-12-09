@@ -14,7 +14,10 @@ import {
   retainAskTurn,
   sessionKeyFor,
 } from "../src/lib/useAskSession";
-import { frameVisibleWindow } from "../src/lib/visiblePage";
+import { frameVisibleWindow, chooseVisibleText } from "../src/lib/visiblePage";
+import { canSaveAiCard } from "../src/lib/aiCard";
+import { chatSessionKey } from "../src/lib/chatSession";
+import { outboundAskMode, unclaimedRetainMs } from "../src/lib/useAskSession";
 import { aiCardTitle, planAiCardLink, type LinkableNode } from "../src/lib/aiCard";
 
 test("selection popover flips near the bottom and clamps to the host", () => {
@@ -193,6 +196,48 @@ test("an expand nobody adopts is cancelled", () => {
   retainAskTurn(request);
   expect(releaseAskTurn(key, "turn-orphan")).toBe("keep");
   expect(expireUnclaimedRetain(key, "turn-orphan")).toBe(true);
+  expect(readAskTurn(key)).toBeNull();
+});
+
+test("a follow-up leaves explain mode, but a closer look stays there", () => {
+  expect(outboundAskMode("explain", "解释这段文字")).toBe("explain");
+  expect(outboundAskMode("explain", "再讲详细一些，把关键的地方展开。")).toBe("explain");
+  expect(outboundAskMode("explain", "这句话到底在说谁")).toBe("ask");
+});
+
+test("geometry wins when the CFI range runs into the next page", () => {
+  const page = "这一页能看见的句子。";
+  const cfi = `${page}下一页才出现的句子。`;
+  expect(chooseVisibleText(cfi, page)).toBe(page);
+  expect(chooseVisibleText(cfi, page).includes("下一页")).toBe(false);
+});
+
+test("a failed highlight does not still create the AI card", () => {
+  expect(canSaveAiCard(undefined, null)).toBe(false);
+  expect(canSaveAiCard(undefined, "")).toBe(false);
+  expect(canSaveAiCard(undefined, "hl-1")).toBe(true);
+  expect(canSaveAiCard("hl-existing", null)).toBe(true);
+});
+
+test("character chat keys include the page and the later-chapter switch", () => {
+  const here = chatSessionKey("book:alice", 2, false);
+  expect(chatSessionKey("book:alice", 2, false)).toBe(here);
+  expect(chatSessionKey("book:alice", 1, false)).not.toBe(here);
+  expect(chatSessionKey("book:alice", 2, true)).not.toBe(here);
+});
+
+test("an expand nobody adopts is cancelled after the grace period", async () => {
+  const request = {
+    bookId: "book-orphan-timer",
+    bookTitle: "书",
+    mode: "explain" as const,
+    selection: "等一会儿",
+  };
+  const key = requestKeyFor(request);
+  beginAskTurn(key, "turn-orphan-timer");
+  retainAskTurn(request);
+  expect(readAskTurn(key)?.retain).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, unclaimedRetainMs + 80));
   expect(readAskTurn(key)).toBeNull();
 });
 

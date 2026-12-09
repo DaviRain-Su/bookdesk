@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Eraser, MessageCircle, Send, Square, X } from "lucide-react";
 import { Ai, events } from "../mygo";
 import { readReadingContext } from "../lib/reading";
+import { chatSessionKey } from "../lib/chatSession";
 
 export interface ChatTarget {
   characterId: string | null;
@@ -156,7 +157,7 @@ export default function ChatPanel({ target, onClose }: Props) {
         currentSpineIndex: context?.spineIndex ?? 0,
         allowFuture,
         turnId,
-        sessionKey: sendKey,
+        sessionKey: chatSessionKey(sendKey, context?.spineIndex ?? 0, allowFuture),
       });
       appendTo(sendKey, {
         id: crypto.randomUUID(),

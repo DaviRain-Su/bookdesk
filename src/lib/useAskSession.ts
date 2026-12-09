@@ -161,6 +161,13 @@ export function sessionKeyFor(
   return `ask:${bookId}:${spine}:${allowFuture ? "future" : "here"}:${(hash >>> 0).toString(36)}`;
 }
 
+/** 追问改走问 AI。第一次解释/翻译，以及「再详细讲讲」，留在原来的模式。 */
+export function outboundAskMode(mode: AskMode, question: string): AskMode {
+  if (mode === "ask") return "ask";
+  if (question === MODE_QUESTION[mode] || question === DETAIL_QUESTION) return mode;
+  return "ask";
+}
+
 export function requestKeyFor(request: AskRequest): string {
   return `${request.bookId}:${request.mode}:${request.selection}`;
 }
@@ -314,7 +321,7 @@ export function useAskSession(request: AskRequest | null) {
       const reply = await Ai.ask({
         bookId: current.bookId,
         bookTitle: current.bookTitle,
-        mode: current.mode !== "ask" && question !== MODE_QUESTION[current.mode] ? "ask" : current.mode,
+        mode: outboundAskMode(current.mode, question),
         selection: current.selection,
         question,
         visibleText: context?.visibleText ?? "",

@@ -6,6 +6,7 @@ import ePub, {
   type Rendition,
 } from "epubjs";
 import { Library, Notes, type BookLocation, type ReadingSettings } from "../../mygo";
+import { canSaveAiCard } from "../../lib/aiCard";
 import { placeSelectionPopover } from "../../lib/popover";
 import { visibleTextFromReader } from "../../lib/visiblePage";
 import { registerReadingContext } from "../../lib/reading";
@@ -714,10 +715,11 @@ export function useEpubReader(
       const current = explainRef.current;
       const body = answer.trim();
       if (!current || !body) return false;
+      let savedHighlightID: string | null = current.existingId ?? null;
       if (!current.existingId) {
-        const highlightId = await saveHighlight(current.cfiRange, current.selection);
-        if (!highlightId) return false;
+        savedHighlightID = await saveHighlight(current.cfiRange, current.selection);
       }
+      if (!canSaveAiCard(current.existingId, savedHighlightID)) return false;
       window.dispatchEvent(
         new CustomEvent("bookdesk:add-ai-card", {
           detail: {

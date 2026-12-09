@@ -199,6 +199,50 @@ func TestOpenAICompatRefusesRemoteHTTPKey(t *testing.T) {
 	if err != nil || local != "sk-local" {
 		t.Fatalf("localhost http key should be allowed: %q %v", local, err)
 	}
+	for _, base := range []string{"http://localhost.:11434/v1", "http://127.0.0.2:1234/v1"} {
+		got, err := openAIAuthorization(base, "sk-loop")
+		if err != nil || got != "sk-loop" {
+			t.Fatalf("%s should be loopback: %q %v", base, got, err)
+		}
+	}
+}
+
+func TestOpenAICompatIdleBeforeHeadersIsTimeout(t *testing.T) {
+	prev := openAIIdleTimeout
+	openAIIdleTimeout = 200 * time.Millisecond
+	defer func() { openAIIdleTimeout = prev }()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-r.Context().Done():
+		case <-timer.C:
+		}
+	}))
+	defer srv.Close()
+	reply := (openaiCompatProvider{}).Stream(context.Background(), nil, "turn-oai-idle-head", ChatRequest{
+		BaseURL: srv.URL + "/v1", Model: "local",
+		Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+	})
+	if reply.OK || strings.Contains(reply.Message, "已停止") || !strings.Contains(reply.Message, "超时") {
+		t.Fatalf("idle before headers should say timeout: %+v", reply)
+	}
+}
+
+func TestOpenAICompatTruncatedReasoningIsNotAnAnswer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"还在想\"},\"finish_reason\":\"length\"}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	reply := (openaiCompatProvider{}).Stream(context.Background(), nil, "turn-oai-cut", ChatRequest{
+		BaseURL: srv.URL + "/v1", Model: "r1",
+		Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+	})
+	if reply.OK || strings.Contains(reply.Text, "还在想") {
+		t.Fatalf("truncated reasoning was treated as the answer: %+v", reply)
+	}
 }
 
 func TestOpenAICompatIdleTimeoutDoesNotSucceed(t *testing.T) {

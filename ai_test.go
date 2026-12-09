@@ -655,7 +655,134 @@ func TestSessionHistoryDoesNotReplayFutureContext(t *testing.T) {
 	if strings.Contains(bodies[1], marker) {
 		t.Fatalf("session history replayed later text: %s", bodies[1])
 	}
+	if strings.Contains(bodies[1], "第1答") {
+		t.Fatalf("turning off later chapters kept the previous answer: %s", bodies[1])
+	}
+}
+
+func TestOverlongVisibleTextUsesShorterCap(t *testing.T) {
+	marker := "PAST_REAL_PAGE"
+	visible := strings.Repeat("甲", 800) + marker + strings.Repeat("乙", 800)
+	excerpt := visiblePageExcerpt(visible)
+	if strings.Contains(excerpt, marker) || len(excerpt) > maxUntrustedPageBytes {
+		t.Fatalf("untrusted page kept too much: len=%d", len(excerpt))
+	}
+}
+
+func TestChatMemoryOmitsPageContext(t *testing.T) {
+	const marker = "SECRET_CONTEXT_MARKER"
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertBook(Book{
+		ID: "book-chat", Title: "书", EpubRelPath: "books/book-chat/book.epub", ImportedAt: nowSeconds(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertChapters("book-chat", []ChapterRow{
+		{SpineIndex: 0, Href: "c.xhtml", Text: "当前页普通文字。"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"第%d答\"}}]}\n\n", len(bodies))
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	if err := setSetting(settingEngine, engineOpenAI); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingOpenAIBase, srv.URL+"/v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingOpenAIModel, "chat-model"); err != nil {
+		t.Fatal(err)
+	}
+	prev := openAICompatKeyReader
+	openAICompatKeyReader = func() *string { return nil }
+	defer func() { openAICompatKeyReader = prev }()
+	base := ChatInput{
+		BookID: "book-chat", BookTitle: "书", CharacterName: "甲",
+		Question: "你是谁", VisibleText: "当前页 " + marker,
+		CurrentSpineIndex: 0, TurnID: "turn-chat-1", SessionKey: "chat:book-chat:甲",
+	}
+	first, err := (Ai{}).Chat(context.Background(), base)
+	if err != nil || !first.OK {
+		t.Fatalf("first chat: %v %+v", err, first)
+	}
+	base.VisibleText = "当前页"
+	base.TurnID = "turn-chat-2"
+	base.Question = "再说一次"
+	second, err := (Ai{}).Chat(context.Background(), base)
+	if err != nil || !second.OK {
+		t.Fatalf("second chat: %v %+v", err, second)
+	}
+	if len(bodies) < 2 || strings.Contains(bodies[1], marker) {
+		t.Fatalf("chat memory replayed page context: %v", bodies)
+	}
 	if !strings.Contains(bodies[1], "第1答") {
-		t.Fatalf("follow-up lost the previous answer: %s", bodies[1])
+		t.Fatalf("chat follow-up lost the previous answer: %s", bodies[1])
+	}
+}
+
+func TestBindReadingSessionForgetsAgentMemory(t *testing.T) {
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatal(err)
+	}
+	agent := &acpAgent{sessions: map[string]string{}, command: "fake-agent"}
+	acpKillMu.Lock()
+	prevAgent := acpCurrent
+	acpCurrent = agent
+	acpKillMu.Unlock()
+	defer func() {
+		acpKillMu.Lock()
+		acpCurrent = prevAgent
+		acpKillMu.Unlock()
+	}()
+	base := "chat:book:alice"
+	readingSessionMu.Lock()
+	delete(lastScopedSession, base)
+	readingSessionMu.Unlock()
+	future := scopedReadingKey(base, 3, true)
+	agent.sessions[future] = "agent-session"
+	builtinRemember(future, "问", "SPOILER_ANSWER")
+	if err := setSetting(settingPiPrefix+"\x1f"+future, "pi-session"); err != nil {
+		t.Fatal(err)
+	}
+	if got := bindReadingSession(base, 3, true); got != future {
+		t.Fatalf("future key = %q", got)
+	}
+	here := bindReadingSession(base, 3, false)
+	if here == future {
+		t.Fatal("turning off later chapters kept the same agent session")
+	}
+	if cachedSession(agent, future) != "" {
+		t.Fatal("ACP session was not forgotten")
+	}
+	if len(builtinSession(future)) != 0 {
+		t.Fatal("builtin answer was not forgotten")
+	}
+	if storedSessionID(nativePi, future) != "" {
+		t.Fatal("native session was not forgotten")
 	}
 }

@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -67,9 +69,6 @@ type openAIStreamChunk struct {
 // 本地慢模型可以很久才吐完，但不能一直没有任何字节。空闲超时，而不是整段请求 5 分钟。
 var openAIIdleTimeout = 5 * time.Minute
 
-// 不设 Client.Timeout：那是从拨号到读完 body 的总时长，会把长回答截断。
-var openAIHTTPClient = &http.Client{}
-
 func chatCompletionsURL(base string) string {
 	return strings.TrimRight(strings.TrimSpace(base), "/") + "/chat/completions"
 }
@@ -106,12 +105,13 @@ func openAIHTTPError(resp *http.Response, raw []byte) ChatReply {
 }
 
 func localHTTPHost(host string) bool {
-	switch strings.ToLower(host) {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	switch host {
 	case "localhost", "127.0.0.1", "::1":
 		return true
-	default:
-		return false
 	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // openAIAuthorization 空 Key 不发送。明文 http 只允许本机，避免把 Key 发到网上。
@@ -203,10 +203,15 @@ func (openaiCompatProvider) Stream(ctx context.Context, win *mygo.Window, turnID
 		httpReq.Header.Set("authorization", "Bearer "+authKey)
 	}
 
-	resp, err := openAIHTTPClient.Do(httpReq)
+	client := &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: openAIIdleTimeout}}
+	resp, err := client.Do(httpReq)
 	if err != nil {
-		if reqCtx.Err() != nil {
+		if userStopped.Load() {
 			return stoppedReply("")
+		}
+		var netErr net.Error
+		if reqCtx.Err() != nil || (errors.As(err, &netErr) && netErr.Timeout()) {
+			return ChatReply{OK: false, Message: "模型服务超时，没有返回内容。"}
 		}
 		return ChatReply{OK: false, Message: "连不上模型服务，请检查网络或设置里的 API 地址。"}
 	}
@@ -284,6 +289,10 @@ func (openaiCompatProvider) Stream(ctx context.Context, win *mygo.Window, turnID
 		return stoppedReply(text.String())
 	}
 	answer := strings.TrimSpace(text.String())
+	// 只有被截断的思维链、没有正式回答时，不当成答案。
+	if answer == "" && finishReason == "length" {
+		return ChatReply{OK: false, Message: "模型只返回了未完成的推理，没有给出回答。"}
+	}
 	if answer == "" {
 		answer = strings.TrimSpace(reasoning.String())
 		if answer != "" {

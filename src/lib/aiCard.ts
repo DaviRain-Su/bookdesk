@@ -18,6 +18,12 @@ export interface AiCardLinkPlan {
   title: string;
 }
 
+/** 没有已有划线、而且这次也没存上划线时，不要再落 AI 卡。 */
+export function canSaveAiCard(existingHighlightId: string | undefined, savedHighlightId: string | null): boolean {
+  if (existingHighlightId) return true;
+  return Boolean(savedHighlightId);
+}
+
 export function normalizeQuote(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }

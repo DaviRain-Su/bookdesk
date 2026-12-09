@@ -164,6 +164,9 @@ func migrate(d *sqlite.DB) error {
 	if err := ensureColumn(d, "cards", "origin", "ALTER TABLE cards ADD COLUMN origin TEXT"); err != nil {
 		return err
 	}
+	if err := markLegacyAICards(d); err != nil {
+		return err
+	}
 
 	// 中文按二元组建 FTS5 索引；建不出来时退回 instr 子串搜索。
 	if _, err := d.Execute(ctx, `CREATE VIRTUAL TABLE IF NOT EXISTS book_text_fts USING fts5(
@@ -705,6 +708,14 @@ func setHighlightColor(id, color string) error {
 		return err
 	}
 	_, err = d.Execute(context.Background(), "UPDATE highlights SET color = ? WHERE id = ?", color, id)
+	return err
+}
+
+func markLegacyAICards(d *sqlite.DB) error {
+	_, err := d.Execute(context.Background(), `UPDATE cards SET origin = 'ai'
+WHERE (origin IS NULL OR origin = '')
+  AND title IN ('AI 解释', '问 AI', 'AI 翻译')
+  AND body LIKE '%问：%' AND body LIKE '%答：%'`)
 	return err
 }
 
