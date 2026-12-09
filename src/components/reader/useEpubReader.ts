@@ -7,6 +7,7 @@ import ePub, {
 } from "epubjs";
 import { Library, Notes, type BookLocation, type ReadingSettings } from "../../mygo";
 import { placeSelectionPopover } from "../../lib/popover";
+import { visibleTextFromReader } from "../../lib/visiblePage";
 import { registerReadingContext } from "../../lib/reading";
 import { convertHan } from "../../lib/han";
 import { REVEAL_EVENT, type RevealTarget } from "../../lib/reveal";
@@ -128,7 +129,7 @@ export interface EpubReader {
   hover: ReaderHover | null;
   explain: ExplainSession | null;
   closeExplain: () => void;
-  saveExplain: (answer: string) => Promise<void>;
+  saveExplain: (answer: string) => Promise<boolean>;
   turn: (dir: "prev" | "next") => void;
   jumpTo: (href: string) => void;
   jumpToIndex: (index: number) => void;
@@ -398,7 +399,7 @@ export function useEpubReader(
     explainRef.current = next;
     setExplainState(next);
   }, []);
-  const saveExplainCardRef = useRef<(answer: string) => Promise<void>>(async () => {});
+  const saveExplainCardRef = useRef<(answer: string) => Promise<boolean>>(async () => false);
   const [page, setPage] = useState<ReaderPageState>({
     index: initialSpineIndex.current,
     total: 0,
@@ -712,9 +713,10 @@ export function useEpubReader(
     saveExplainCardRef.current = async (answer: string) => {
       const current = explainRef.current;
       const body = answer.trim();
-      if (!current || !body) return;
+      if (!current || !body) return false;
       if (!current.existingId) {
-        await saveHighlight(current.cfiRange, current.selection);
+        const highlightId = await saveHighlight(current.cfiRange, current.selection);
+        if (!highlightId) return false;
       }
       window.dispatchEvent(
         new CustomEvent("bookdesk:add-ai-card", {
@@ -729,6 +731,7 @@ export function useEpubReader(
           },
         }),
       );
+      return true;
     };
 
     const clearSelection = () => {
@@ -984,69 +987,22 @@ export function useEpubReader(
         });
         resizeObserver.observe(host);
 
-        // 取当前可见页（兼容双页和竖排）的文字。取不到就返回空，宁可少发给模型。
-        const extractVisibleText = (contents: Contents): string => {
-          try {
-            const doc = contents.document;
-            const win = contents.window;
-            const w = win.innerWidth;
-            const h = win.innerHeight;
-            if (w <= 0 || h <= 0) return "";
-            const writingMode = win.getComputedStyle(doc.documentElement).writingMode || "";
-            const vertical = writingMode.startsWith("vertical");
-            const start = vertical
-              ? doc.caretRangeFromPoint(Math.max(2, w - 2), 2)
-              : doc.caretRangeFromPoint(2, 2);
-            const end = vertical
-              ? doc.caretRangeFromPoint(2, Math.max(2, h - 2))
-              : doc.caretRangeFromPoint(Math.max(2, w - 2), Math.max(2, h - 2));
-            if (start && end) {
-              const range = doc.createRange();
-              const ordered = start.compareBoundaryPoints(Range.START_TO_START, end) <= 0;
-              const from = ordered ? start : end;
-              const to = ordered ? end : start;
-              range.setStart(from.startContainer, from.startOffset);
-              range.setEnd(to.endContainer, to.endOffset);
-              const text = range.toString().replace(/\s+/g, " ").trim();
-              if (text) return text;
-            }
-            if (doc.body) {
-              const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
-              const parts: string[] = [];
-              const probe = doc.createRange();
-              while (walker.nextNode()) {
-                const node = walker.currentNode as Text;
-                const value = node.data.trim();
-                if (!value) continue;
-                probe.selectNodeContents(node);
-                const rect = probe.getBoundingClientRect();
-                if (
-                  rect.width > 0 &&
-                  rect.height > 0 &&
-                  rect.right > 0 &&
-                  rect.left < w &&
-                  rect.bottom > 0 &&
-                  rect.top < h
-                ) {
-                  parts.push(value);
-                }
-              }
-              return parts.join(" ").replace(/\s+/g, " ").trim();
-            }
-          } catch {
-            /* 沙箱 iframe 里个别 API 可能不可用，退回空字符串 */
-          }
-          return "";
-        };
-
+        // 取当前这一页的文字。epub.js 分页时 iframe 和整章一样宽，
+        // 不能用 iframe 的 innerWidth，否则会把章末一并送去。
         const visiblePageText = (): string => {
           const current = renditionRef.current;
           if (!current) return "";
+          let location: unknown;
+          try {
+            location = current.currentLocation();
+          } catch {
+            location = undefined;
+          }
+          if (location && typeof (location as Promise<unknown>).then === "function") {
+            location = undefined;
+          }
           const list = current.getContents() as unknown as Contents[];
-          return list
-            .map((item) => extractVisibleText(item))
-            .filter(Boolean)
-            .join("\n");
+          return visibleTextFromReader(location, list, host);
         };
 
         unregisterContext = registerReadingContext(bookId, () => ({

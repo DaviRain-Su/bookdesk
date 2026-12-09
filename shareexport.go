@@ -44,7 +44,7 @@ func collectShareItems(book Book, highlights []Highlight, cards []Card) []BookSh
 	notesByQuote := map[string][]string{}
 	var loose []Card
 	for _, card := range cards {
-		if card.Type == "image" || card.Type == "character" {
+		if card.Type == "image" || card.Type == "character" || deref(card.Origin) == "ai" {
 			continue
 		}
 		if !cardBelongsToBook(card, book.ID) {

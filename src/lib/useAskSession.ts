@@ -70,10 +70,29 @@ export function appendAskTurn(turnId: string, kind: "text" | "tool", text: strin
   return changed;
 }
 
-/** 展开到侧栏前调用：这一轮不要在气泡卸载时取消。 */
+/** 没人接上的展开，过一会儿就取消，避免请求一直挂着。 */
+export const unclaimedRetainMs = 2000;
+
+/** 展开到侧栏前调用：这一轮不要在气泡卸载时取消。侧栏没接上就随后取消。 */
 export function retainAskTurn(request: AskRequest) {
-  const live = liveTurns.get(requestKeyFor(request));
-  if (live) live.retain = true;
+  const key = requestKeyFor(request);
+  const live = liveTurns.get(key);
+  if (!live) return;
+  live.retain = true;
+  const turnId = live.turnId;
+  globalThis.setTimeout(() => {
+    if (!expireUnclaimedRetain(key, turnId)) return;
+    void Ai.cancel(turnId).catch(() => {});
+    publishAskViews();
+  }, unclaimedRetainMs);
+}
+
+/** 保留标记还在、没有视图接上时清掉这一轮。返回 true 表示调用方该取消请求。 */
+export function expireUnclaimedRetain(requestKey: string, turnId: string): boolean {
+  const live = liveTurns.get(requestKey);
+  if (!live || live.turnId !== turnId || !live.retain) return false;
+  liveTurns.delete(requestKey);
+  return true;
 }
 
 export function readAskTurn(requestKey: string): LiveTurn | null {
@@ -124,13 +143,22 @@ function errorText(err: unknown): string {
   return String(err);
 }
 
-/** 同一段文字复用同一个会话，追问时模型还记得上一轮。 */
-export function sessionKeyFor(bookId: string, selection: string): string {
+/**
+ * 同一页、同一次「允许后续章节」开关下，同一段文字复用会话。
+ * 翻回前面或关掉后文之后，不再沿用可能带过后面内容的那一轮。
+ */
+export function sessionKeyFor(
+  bookId: string,
+  selection: string,
+  spineIndex: number,
+  allowFuture: boolean,
+): string {
   let hash = 5381;
   for (let i = 0; i < selection.length; i += 1) {
     hash = ((hash << 5) + hash + selection.charCodeAt(i)) | 0;
   }
-  return `ask:${bookId}:${(hash >>> 0).toString(36)}`;
+  const spine = Number.isFinite(spineIndex) ? Math.max(0, Math.floor(spineIndex)) : 0;
+  return `ask:${bookId}:${spine}:${allowFuture ? "future" : "here"}:${(hash >>> 0).toString(36)}`;
 }
 
 export function requestKeyFor(request: AskRequest): string {
@@ -286,7 +314,7 @@ export function useAskSession(request: AskRequest | null) {
       const reply = await Ai.ask({
         bookId: current.bookId,
         bookTitle: current.bookTitle,
-        mode: current.mode,
+        mode: current.mode !== "ask" && question !== MODE_QUESTION[current.mode] ? "ask" : current.mode,
         selection: current.selection,
         question,
         visibleText: context?.visibleText ?? "",
@@ -295,13 +323,19 @@ export function useAskSession(request: AskRequest | null) {
         allowFuture: allowFutureRef.current,
         detailed,
         turnId,
-        sessionKey: sessionKeyFor(current.bookId, current.selection),
+        sessionKey: sessionKeyFor(
+          current.bookId,
+          current.selection,
+          context?.spineIndex ?? 0,
+          allowFutureRef.current,
+        ),
       });
       if (!finishAskTurn(sendKey, turnId)) return;
+      const partial = reply.text.trim();
       appendTo(sendKey, {
         id: crypto.randomUUID(),
         role: reply.ok ? "assistant" : "error",
-        text: reply.ok ? reply.text : reply.message,
+        text: reply.ok ? reply.text : partial ? `${partial}\n\n${reply.message}` : reply.message,
       });
     } catch (err) {
       if (!finishAskTurn(sendKey, turnId)) return;

@@ -5,13 +5,16 @@ import {
   appendAskTurn,
   askScopeHint,
   beginAskTurn,
+  expireUnclaimedRetain,
   finishAskTurn,
   formatAskTranscript,
   readAskTurn,
   releaseAskTurn,
-  retainAskTurn,
   requestKeyFor,
+  retainAskTurn,
+  sessionKeyFor,
 } from "../src/lib/useAskSession";
+import { frameVisibleWindow } from "../src/lib/visiblePage";
 import { aiCardTitle, planAiCardLink, type LinkableNode } from "../src/lib/aiCard";
 
 test("selection popover flips near the bottom and clamps to the host", () => {
@@ -169,4 +172,36 @@ test("closing the popover drops an in-flight turn instead of handing it off", ()
   expect(releaseAskTurn(key, "turn-close")).toBe("cancel");
   expect(readAskTurn(key)).toBeNull();
   expect(finishAskTurn(key, "turn-close")).toBe(false);
+});
+
+test("session key changes when the reader moves back or closes later chapters", () => {
+  const here = sessionKeyFor("book", "同一句", 1, false);
+  expect(sessionKeyFor("book", "同一句", 1, false)).toBe(here);
+  expect(sessionKeyFor("book", "同一句", 3, false)).not.toBe(here);
+  expect(sessionKeyFor("book", "同一句", 1, true)).not.toBe(here);
+});
+
+test("an expand nobody adopts is cancelled", () => {
+  const request = {
+    bookId: "book-orphan",
+    bookTitle: "书",
+    mode: "explain" as const,
+    selection: "一句",
+  };
+  const key = requestKeyFor(request);
+  beginAskTurn(key, "turn-orphan");
+  retainAskTurn(request);
+  expect(releaseAskTurn(key, "turn-orphan")).toBe("keep");
+  expect(expireUnclaimedRetain(key, "turn-orphan")).toBe(true);
+  expect(readAskTurn(key)).toBeNull();
+});
+
+test("visible window uses the host, not the chapter-wide iframe", () => {
+  const view = frameVisibleWindow(
+    { left: 0, top: 0, width: 800, height: 600 },
+    { left: 0, top: 0, width: 8000, height: 600 },
+  );
+  expect(view.left).toBe(0);
+  expect(view.right).toBe(800);
+  expect(view.right).toBeLessThan(8000);
 });

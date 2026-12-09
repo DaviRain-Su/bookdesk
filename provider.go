@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
 )
@@ -49,33 +52,91 @@ type openAIChatRequest struct {
 	MaxTokens int64              `json:"max_tokens,omitempty"`
 }
 
-type openAIErrorBody struct {
-	Error *struct {
-		Message string `json:"message"`
-	} `json:"error"`
-}
-
 type openAIStreamChunk struct {
 	Choices []struct {
 		Delta struct {
-			Content string `json:"content"`
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
 		} `json:"delta"`
+		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
-	Error *struct {
-		Message string `json:"message"`
-	} `json:"error"`
+	Error json.RawMessage `json:"error"`
 }
+
+// 本地慢模型可以很久才吐完，但不能一直没有任何字节。空闲超时，而不是整段请求 5 分钟。
+var openAIIdleTimeout = 5 * time.Minute
+
+// 不设 Client.Timeout：那是从拨号到读完 body 的总时长，会把长回答截断。
+var openAIHTTPClient = &http.Client{}
 
 func chatCompletionsURL(base string) string {
 	return strings.TrimRight(strings.TrimSpace(base), "/") + "/chat/completions"
 }
 
+func openAIErrorText(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	if raw[0] == '"' {
+		var message string
+		if err := json.Unmarshal(raw, &message); err == nil {
+			return strings.TrimSpace(message)
+		}
+	}
+	var payload struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &payload); err == nil {
+		return strings.TrimSpace(payload.Message)
+	}
+	return ""
+}
+
 func openAIHTTPError(resp *http.Response, raw []byte) ChatReply {
-	var payload openAIErrorBody
-	if err := json.Unmarshal(raw, &payload); err == nil && payload.Error != nil && payload.Error.Message != "" {
-		return ChatReply{OK: false, Message: payload.Error.Message}
+	var payload struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &payload); err == nil {
+		if message := openAIErrorText(payload.Error); message != "" {
+			return ChatReply{OK: false, Message: message}
+		}
 	}
 	return ChatReply{OK: false, Message: fmt.Sprintf("模型服务返回错误（HTTP %d）。", resp.StatusCode)}
+}
+
+func localHTTPHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	default:
+		return false
+	}
+}
+
+// openAIAuthorization 空 Key 不发送。明文 http 只允许本机，避免把 Key 发到网上。
+func openAIAuthorization(baseURL, key string) (string, error) {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "", fmt.Errorf("API 地址不正确。请填写 http:// 或 https:// 开头的 /v1 根地址。")
+	}
+	if parsed.Scheme == "http" && !localHTTPHost(parsed.Hostname()) {
+		return "", fmt.Errorf("不会把 API Key 发到非本机的 http 地址。请改用 https，或去掉 Key。")
+	}
+	return key, nil
+}
+
+func incompleteReply(partial string) ChatReply {
+	partial = strings.TrimSpace(partial)
+	const message = "连接中断，回答可能不完整。"
+	if partial == "" {
+		return ChatReply{OK: false, Message: "模型服务返回了无法解析的内容。"}
+	}
+	return ChatReply{OK: false, Text: partial, Message: message}
 }
 
 // Stream 调 OpenAI 兼容的 /chat/completions。Key 为空时不送 Authorization，
@@ -96,14 +157,39 @@ func (openaiCompatProvider) Stream(ctx context.Context, win *mygo.Window, turnID
 		return ChatReply{OK: false, Message: "准备请求失败。"}
 	}
 
+	authKey, authErr := openAIAuthorization(req.BaseURL, req.APIKey)
+	if authErr != nil {
+		return ChatReply{OK: false, Message: authErr.Error()}
+	}
+
 	reqCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var userStopped atomic.Bool
 	stop := builtinRegister(turnID)
+	activity := make(chan struct{}, 1)
 	go func() {
-		select {
-		case <-stop:
-			cancel()
-		case <-reqCtx.Done():
+		timer := time.NewTimer(openAIIdleTimeout)
+		defer timer.Stop()
+		for {
+			select {
+			case <-reqCtx.Done():
+				return
+			case <-stop:
+				userStopped.Store(true)
+				cancel()
+				return
+			case <-activity:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(openAIIdleTimeout)
+			case <-timer.C:
+				cancel()
+				return
+			}
 		}
 	}()
 	defer builtinUnregister(turnID)
@@ -113,11 +199,11 @@ func (openaiCompatProvider) Stream(ctx context.Context, win *mygo.Window, turnID
 		return ChatReply{OK: false, Message: "连不上模型服务，请检查网络或设置里的 API 地址。"}
 	}
 	httpReq.Header.Set("content-type", "application/json")
-	if key := strings.TrimSpace(req.APIKey); key != "" {
-		httpReq.Header.Set("authorization", "Bearer "+key)
+	if authKey != "" {
+		httpReq.Header.Set("authorization", "Bearer "+authKey)
 	}
 
-	resp, err := anthropicClient.Do(httpReq)
+	resp, err := openAIHTTPClient.Do(httpReq)
 	if err != nil {
 		if reqCtx.Err() != nil {
 			return stoppedReply("")
@@ -131,42 +217,82 @@ func (openaiCompatProvider) Stream(ctx context.Context, win *mygo.Window, turnID
 	}
 
 	var text strings.Builder
+	var reasoning strings.Builder
+	sawDone := false
+	finishReason := ""
+	noteActivity := func() {
+		select {
+		case activity <- struct{}{}:
+		default:
+		}
+	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
+		noteActivity()
 		line := scanner.Text()
 		if !strings.HasPrefix(line, "data:") {
 			continue
 		}
 		payload := strings.TrimSpace(line[len("data:"):])
-		if payload == "" || payload == "[DONE]" {
+		if payload == "" {
 			continue
+		}
+		if payload == "[DONE]" {
+			sawDone = true
+			break
 		}
 		var chunk openAIStreamChunk
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 			continue
 		}
-		if chunk.Error != nil && chunk.Error.Message != "" {
-			return ChatReply{OK: false, Message: chunk.Error.Message}
+		if message := openAIErrorText(chunk.Error); message != "" {
+			partial := strings.TrimSpace(text.String())
+			if partial == "" {
+				return ChatReply{OK: false, Message: message}
+			}
+			return ChatReply{OK: false, Text: partial, Message: message}
 		}
-		if len(chunk.Choices) == 0 || chunk.Choices[0].Delta.Content == "" {
+		if len(chunk.Choices) == 0 {
 			continue
 		}
-		delta := chunk.Choices[0].Delta.Content
+		choice := chunk.Choices[0]
+		if choice.FinishReason != "" {
+			finishReason = choice.FinishReason
+		}
+		delta := choice.Delta.Content
+		if delta == "" {
+			delta = choice.Delta.ReasoningContent
+		}
+		if delta == "" {
+			delta = choice.Delta.Reasoning
+		}
+		if choice.Delta.Content == "" && delta != "" {
+			reasoning.WriteString(delta)
+			continue
+		}
+		if delta == "" {
+			continue
+		}
 		text.WriteString(delta)
 		emitAcpUpdate(win, turnID, "text", delta)
 	}
-	if err := scanner.Err(); err != nil {
-		if reqCtx.Err() != nil {
-			return stoppedReply(text.String())
-		}
-		if partial := strings.TrimSpace(text.String()); partial != "" {
-			return ChatReply{OK: true, Text: partial}
-		}
-		return ChatReply{OK: false, Message: "模型服务返回了无法解析的内容。"}
+	if err := scanner.Err(); err != nil && userStopped.Load() {
+		return stoppedReply(text.String())
 	}
-
+	if userStopped.Load() {
+		return stoppedReply(text.String())
+	}
 	answer := strings.TrimSpace(text.String())
+	if answer == "" {
+		answer = strings.TrimSpace(reasoning.String())
+		if answer != "" {
+			emitAcpUpdate(win, turnID, "text", answer)
+		}
+	}
+	if !sawDone && finishReason == "" {
+		return incompleteReply(answer)
+	}
 	if answer == "" {
 		return ChatReply{OK: false, Message: "模型没有返回文字，请再试一次。"}
 	}
@@ -174,7 +300,7 @@ func (openaiCompatProvider) Stream(ctx context.Context, win *mygo.Window, turnID
 }
 
 // streamHTTP 把非 Agent 的对话交给当前引擎：openai 走兼容通道，其余走 Anthropic。
-func streamHTTP(ctx context.Context, sessionKey, turnID, system, user, effort string, maxTokens int64, remember bool) ChatReply {
+func streamHTTP(ctx context.Context, sessionKey, turnID, system, user, memoryUser, effort string, maxTokens int64, remember bool) ChatReply {
 	engine := readSetting(settingEngine, defaultEngine)
 	var provider Provider
 	req := ChatRequest{
@@ -212,8 +338,9 @@ func streamHTTP(ctx context.Context, sessionKey, turnID, system, user, effort st
 	}
 	req.Messages = messages
 	reply := provider.Stream(ctx, mygo.CallerWindow(ctx), turnID, req)
-	if reply.OK && remember && sessionKey != "" {
-		builtinRemember(sessionKey, user, reply.Text)
+	// 记忆里只留问答，不留书页上下文，避免上一轮的后文被原样再发出去。
+	if reply.OK && remember && sessionKey != "" && strings.TrimSpace(memoryUser) != "" {
+		builtinRemember(sessionKey, memoryUser, reply.Text)
 	}
 	return reply
 }

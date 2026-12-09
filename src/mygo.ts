@@ -130,6 +130,7 @@ export interface Card {
   imageRelPath: string | null;
   sourceBookId: string | null;
   characterName: string | null;
+  origin: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -300,6 +301,7 @@ export interface SaveCardInput {
   imageRelPath: string | null;
   sourceBookId: string | null;
   characterName: string | null;
+  origin: string | null;
 }
 
 export interface SaveCharacterInput {

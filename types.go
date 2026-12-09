@@ -68,6 +68,7 @@ type Card struct {
 	ImageRelPath  *string       `json:"imageRelPath"`
 	SourceBookID  *string       `json:"sourceBookId"`
 	CharacterName *string       `json:"characterName"`
+	Origin        *string       `json:"origin"`
 	CreatedAt     int64         `json:"createdAt"`
 	UpdatedAt     int64         `json:"updatedAt"`
 }
@@ -113,6 +114,7 @@ type SaveCardInput struct {
 	ImageRelPath  *string       `json:"imageRelPath"`
 	SourceBookID  *string       `json:"sourceBookId"`
 	CharacterName *string       `json:"characterName"`
+	Origin        *string       `json:"origin"`
 }
 
 type SaveHighlightInput struct {

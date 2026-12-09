@@ -46,6 +46,18 @@ function asEngine(value: string): AiEngine {
 
 const normalizeCommand = (command: string) => command.trim().replace(/\s+/g, " ");
 
+function warnsAboutPlainHTTPKey(base: string, hasKey: boolean, typedKey: string): boolean {
+  if (!hasKey && !typedKey.trim()) return false;
+  try {
+    const url = new URL(base.trim());
+    if (url.protocol !== "http:") return false;
+    const host = url.hostname.toLowerCase();
+    return host !== "localhost" && host !== "127.0.0.1" && host !== "::1";
+  } catch {
+    return false;
+  }
+}
+
 // Pi 和 Codex 直接用自己的 CLI，每次提问启动一次，没有常驻进程。
 const isNativeCommand = (command: string) => {
   const bin = command.trim().split(/\s+/)[0] ?? "";
@@ -559,6 +571,11 @@ export default function SettingsPanel({ open, onClose }: Props) {
                 <p className="settings-hint">
                   Key 用 mygo 的 Secrets 存进系统钥匙串。Ollama 和 LM Studio 不用填。
                 </p>
+                {warnsAboutPlainHTTPKey(openAIBase, hasOpenAIKey, openAIKeyInput) ? (
+                  <p className="settings-hint">
+                    这个地址是非本机的 http。Key 会明文发送，应用会拒绝带上它。请改用 https，或去掉 Key。
+                  </p>
+                ) : null}
                 {hasOpenAIKey ? (
                   <button
                     className="text-button is-danger-text"

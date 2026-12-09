@@ -328,10 +328,27 @@ func capToPageEnd(chapter string, end, limit int) string {
 	return strings.TrimSpace(prefix)
 }
 
+// pageNeedle 只相信客户端「可见页」开头的一页那么长。
+// epub.js 分页时 iframe 和整章一样宽，客户端可能把整章都交过来。
+// 用整章去定位会把页尾锚在章末，超长截断再留下结局。多出来的尾巴直接丢掉。
+func pageNeedle(visible string) string {
+	visible = strings.TrimSpace(visible)
+	if visible == "" || len(visible) <= maxVisibleBytes {
+		return visible
+	}
+	cut := ceilCharBoundary(visible, maxVisibleBytes)
+	return strings.TrimSpace(visible[:cut])
+}
+
+// visiblePageExcerpt 是真正附在请求里的「这一页」，同样不超过一页。
+func visiblePageExcerpt(visible string) string {
+	return pageNeedle(visible)
+}
+
 // readThroughPage 取当前 spine 从开头到可见页末尾的文字。
 // 定位失败时返回 false：调用方只能发送客户端已经看见的那一页，不能改发整章。
 func readThroughPage(chapter, visible string, limit int) (string, bool) {
-	visible = strings.TrimSpace(visible)
+	visible = pageNeedle(visible)
 	if strings.TrimSpace(chapter) == "" || visible == "" {
 		return "", false
 	}
@@ -348,7 +365,8 @@ func readThroughPage(chapter, visible string, limit int) (string, bool) {
 		return "", false
 	}
 	tail := strings.TrimSpace(lastRunes(visible, 40))
-	// 只在页首匹配之后的一小段里找页尾，结束位置停在页尾本身，不把窗口里剩下的后文带上。
+	// 只在页首之后、大约一页的窗口里找页尾。窗口不延伸到章末，
+	// 避免页尾这句话在后文再出现时把结局一起带上。
 	if tail != "" && tail != head {
 		windowEnd := start + len(visible) + len(tail) + 64
 		if windowEnd > len(chapter) {
@@ -433,11 +451,9 @@ func buildContext(input ChatInput) string {
 		}
 	}
 
-	visible := strings.TrimSpace(input.VisibleText)
-	if visible != "" {
-		cut := ceilCharBoundary(visible, min(len(visible), maxVisibleBytes))
+	if visible := visiblePageExcerpt(input.VisibleText); visible != "" {
 		out.WriteString("\n【读者正在读的这一页】\n")
-		out.WriteString(visible[:cut])
+		out.WriteString(visible)
 		out.WriteString("\n")
 	}
 	return out.String()
@@ -766,7 +782,7 @@ func (Ai) Chat(ctx context.Context, input ChatInput) (ChatReply, error) {
 		return acpPrompt(ctx, config, sessionKey, input.TurnID, system, user), nil
 	}
 
-	return streamHTTP(ctx, sessionKey, input.TurnID, system, user, "low", 4000, true), nil
+	return streamHTTP(ctx, sessionKey, input.TurnID, system, user, question, "low", 4000, true), nil
 }
 
 const wordLookupSystem = `你是一位英语词典助手。用户会给你一个英文单词或短语，以及它所在的句子。
@@ -905,7 +921,7 @@ func (Ai) LookupWord(ctx context.Context, input WordLookupInput) (ChatReply, err
 		return acpPrompt(ctx, config, "word-lookup", input.TurnID, wordLookupSystem, user), nil
 	}
 
-	return streamHTTP(ctx, "", input.TurnID, wordLookupSystem, user, "low", 2000, false), nil
+	return streamHTTP(ctx, "", input.TurnID, wordLookupSystem, user, "", "low", 2000, false), nil
 }
 
 // selectionUserMessage 是 Ask 真正发给模型的系统提示和用户消息。
@@ -919,13 +935,41 @@ func selectionUserMessage(input SelectionAskInput) (system, user string) {
 	user = buildSelectionContext(input)
 	switch mode {
 	case "explain":
-		user += "\n\n请解释这段文字。"
+		if q := strings.TrimSpace(input.Question); q != "" && q != "解释这段文字" {
+			user += "\n\n读者问：" + q
+		} else {
+			user += "\n\n请解释这段文字。"
+		}
 	case "translate":
-		user += "\n\n请翻译这段文字。"
+		if q := strings.TrimSpace(input.Question); q != "" && q != "翻译这段文字" {
+			user += "\n\n读者问：" + q
+		} else {
+			user += "\n\n请翻译这段文字。"
+		}
 	default:
 		user += "\n\n读者问：" + strings.TrimSpace(input.Question)
 	}
 	return system, user
+}
+
+// selectionMemoryText 是写进会话记忆的那一句，不含书页上下文。
+// 追问要记得问答，但不能把上一轮的后文再贴回去。
+func selectionMemoryText(input SelectionAskInput) string {
+	q := strings.TrimSpace(input.Question)
+	switch strings.TrimSpace(input.Mode) {
+	case "explain":
+		if q == "" || q == "解释这段文字" {
+			return "解释这段文字"
+		}
+		return q
+	case "translate":
+		if q == "" || q == "翻译这段文字" {
+			return "翻译这段文字"
+		}
+		return q
+	default:
+		return q
+	}
 }
 
 // Ask 处理划选文字后的「问 AI / 解释 / 翻译」。
@@ -967,5 +1011,5 @@ func (Ai) Ask(ctx context.Context, input SelectionAskInput) (ChatReply, error) {
 		effort = "medium"
 		maxTokens = 8000
 	}
-	return streamHTTP(ctx, sessionKey, input.TurnID, system, user, effort, maxTokens, true), nil
+	return streamHTTP(ctx, sessionKey, input.TurnID, system, user, selectionMemoryText(input), effort, maxTokens, true), nil
 }

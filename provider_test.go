@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOpenAICompatParsesSSEWithoutKey(t *testing.T) {
@@ -121,5 +122,101 @@ func TestOpenAICompatStopKeepsPartialText(t *testing.T) {
 		}
 	} else if reply.Message != "已停止。" {
 		t.Fatalf("cancelled turn should report stopped: %+v", reply)
+	}
+}
+
+func TestOpenAICompatDisconnectIsIncomplete(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"答到一半\"}}]}\n\n")
+	}))
+	defer srv.Close()
+	reply := (openaiCompatProvider{}).Stream(context.Background(), nil, "turn-oai-drop", ChatRequest{
+		BaseURL: srv.URL + "/v1", Model: "local",
+		Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+	})
+	if reply.OK || !strings.Contains(reply.Text, "答到一半") || !strings.Contains(reply.Message, "不完整") {
+		t.Fatalf("dropped stream should keep the partial and not count as success: %+v", reply)
+	}
+}
+
+func TestOpenAICompatIgnoresDataAfterDone(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"丁\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"AFTERDONE\"}}]}\n\n")
+	}))
+	defer srv.Close()
+	reply := (openaiCompatProvider{}).Stream(context.Background(), nil, "turn-oai-done", ChatRequest{
+		BaseURL: srv.URL + "/v1", Model: "local",
+		Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+	})
+	if !reply.OK || reply.Text != "丁" || strings.Contains(reply.Text, "AFTERDONE") {
+		t.Fatalf("data after DONE was kept: %+v", reply)
+	}
+}
+
+func TestOpenAICompatStringErrorAndReasoning(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"error":"model not found"}`)
+	}))
+	defer srv.Close()
+	reply := (openaiCompatProvider{}).Stream(context.Background(), nil, "turn-oai-str", ChatRequest{
+		BaseURL: srv.URL + "/v1", Model: "missing",
+		Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+	})
+	if reply.OK || !strings.Contains(reply.Message, "model not found") {
+		t.Fatalf("string error was not parsed: %+v", reply)
+	}
+
+	reason := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"想过了\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer reason.Close()
+	reasoned := (openaiCompatProvider{}).Stream(context.Background(), nil, "turn-oai-reason", ChatRequest{
+		BaseURL: reason.URL + "/v1", Model: "r1",
+		Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+	})
+	if !reasoned.OK || reasoned.Text != "想过了" {
+		t.Fatalf("reasoning-only output was dropped: %+v", reasoned)
+	}
+}
+
+func TestOpenAICompatRefusesRemoteHTTPKey(t *testing.T) {
+	reply := (openaiCompatProvider{}).Stream(context.Background(), nil, "turn-oai-http", ChatRequest{
+		BaseURL: "http://example.com/v1", APIKey: "sk-test", Model: "m",
+		Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+	})
+	if reply.OK || !strings.Contains(reply.Message, "http") {
+		t.Fatalf("remote http key should be refused: %+v", reply)
+	}
+	local, err := openAIAuthorization("http://127.0.0.1:11434/v1", "sk-local")
+	if err != nil || local != "sk-local" {
+		t.Fatalf("localhost http key should be allowed: %q %v", local, err)
+	}
+}
+
+func TestOpenAICompatIdleTimeoutDoesNotSucceed(t *testing.T) {
+	prev := openAIIdleTimeout
+	openAIIdleTimeout = 200 * time.Millisecond
+	defer func() { openAIIdleTimeout = prev }()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"开始\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	reply := (openaiCompatProvider{}).Stream(context.Background(), nil, "turn-oai-idle", ChatRequest{
+		BaseURL: srv.URL + "/v1", Model: "local",
+		Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+	})
+	if reply.OK || !strings.Contains(reply.Text, "开始") {
+		t.Fatalf("idle timeout should not store a successful partial: %+v", reply)
 	}
 }

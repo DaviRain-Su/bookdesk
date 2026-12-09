@@ -252,6 +252,7 @@ function BoardCanvas({
         imageRelPath: typeof data.imageRelPath === "string" ? data.imageRelPath : null,
         sourceBookId: typeof data.sourceBookId === "string" ? data.sourceBookId : null,
         characterName: null,
+        origin: data.kind === "ai" ? "ai" : null,
       })
         .then((card) => {
           if (typeof data.cardId === "string") return;

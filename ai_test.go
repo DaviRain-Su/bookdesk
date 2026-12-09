@@ -508,11 +508,154 @@ func TestBuiltinEngineDoesNotCallOpenAI(t *testing.T) {
 	if err := setSetting(settingBaseURL, srv.URL); err != nil {
 		t.Fatal(err)
 	}
-	reply := streamHTTP(context.Background(), "", "turn-builtin", "sys", "hi", "low", 100, false)
+	reply := streamHTTP(context.Background(), "", "turn-builtin", "sys", "hi", "", "low", 100, false)
 	if called {
 		t.Fatal("builtin engine without an API key must not call the network")
 	}
 	if reply.OK || !strings.Contains(reply.Message, "API Key") {
 		t.Fatalf("expected the Anthropic missing-key reply, got %+v", reply)
+	}
+}
+
+func TestWholeChapterVisibleTextDoesNotSendTheEnding(t *testing.T) {
+	const marker = "MARKER_CHAPTER_END_凶手其实是管家"
+	opening := strings.Repeat("甲", 400) + "页首普通内容。"
+	chapter := opening + strings.Repeat("乙", 2000) + marker
+	got, ok := readThroughPage(chapter, chapter, maxGuardedBytes)
+	if !ok {
+		t.Fatal("expected a guarded prefix from the start of the chapter")
+	}
+	if strings.Contains(got, marker) {
+		t.Fatalf("whole-chapter visible text anchored at the ending: %q", got[len(got)-40:])
+	}
+	if !strings.Contains(got, "甲") {
+		t.Fatalf("lost the chapter opening: %q", got)
+	}
+	excerpt := visiblePageExcerpt(chapter)
+	if strings.Contains(excerpt, marker) {
+		t.Fatalf("visible page excerpt kept the ending: len=%d", len(excerpt))
+	}
+	if len(excerpt) > maxVisibleBytes {
+		t.Fatalf("visible excerpt longer than one page: %d", len(excerpt))
+	}
+}
+
+func TestReadThroughPageDoesNotIncludeTheNextRune(t *testing.T) {
+	got, ok := readThroughPage("可见页到此。密MARKER", "可见页到此。", maxGuardedBytes)
+	if !ok || !strings.Contains(got, "可见页到此。") || strings.Contains(got, "密") || strings.Contains(got, "MARKER") {
+		t.Fatalf("next rune leaked: ok=%v %q", ok, got)
+	}
+}
+
+func TestReadThroughPageTailOutsideTheWindowDoesNotReachChapterEnd(t *testing.T) {
+	const marker = "SECRET_FAR_TAIL"
+	head := strings.Repeat("页", 40)
+	tail := strings.Repeat("尾", 40)
+	chapter := head + strings.Repeat("中", 4000) + marker + tail
+	visible := head + "省略" + tail
+	got, ok := readThroughPage(chapter, visible, maxGuardedBytes)
+	if !ok {
+		t.Fatal("expected the page-start anchor")
+	}
+	if strings.Contains(got, marker) || strings.Contains(got, tail) {
+		t.Fatalf("page-end search reached the chapter ending: %q", got)
+	}
+	if !strings.Contains(got, head) {
+		t.Fatalf("lost the page start: %q", got)
+	}
+}
+
+func TestExplainFollowUpKeepsTheQuestion(t *testing.T) {
+	_, follow := selectionUserMessage(SelectionAskInput{
+		Mode: "explain", BookTitle: "书", Selection: "一句", Question: "FOLLOWUPQ_读者的追问",
+		VisibleText: "一句",
+	})
+	if !strings.Contains(follow, "FOLLOWUPQ_读者的追问") || strings.Contains(follow, "请解释这段文字。") {
+		t.Fatalf("follow-up was replaced by the fixed explain prompt: %s", follow)
+	}
+	_, first := selectionUserMessage(SelectionAskInput{
+		Mode: "explain", BookTitle: "书", Selection: "一句", Question: "解释这段文字",
+		VisibleText: "一句",
+	})
+	if !strings.Contains(first, "请解释这段文字。") {
+		t.Fatalf("first explain lost its prompt: %s", first)
+	}
+}
+
+func TestSessionHistoryDoesNotReplayFutureContext(t *testing.T) {
+	const marker = "FUTURE_CHAPTER_MARKER_b21e"
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	if err := insertBook(Book{
+		ID: "book-hist", Title: "书", EpubRelPath: "books/book-hist/book.epub", ImportedAt: nowSeconds(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertChapters("book-hist", []ChapterRow{
+		{SpineIndex: 0, Href: "c1.xhtml", Text: "第一章没有标记。"},
+		{SpineIndex: 1, Href: "c2.xhtml", Text: "当前页可见的文字。"},
+		{SpineIndex: 2, Href: "c3.xhtml", Text: "选区原句在这里" + marker},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"第%d答\"}}]}\n\n", len(bodies))
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	if err := setSetting(settingEngine, engineOpenAI); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingOpenAIBase, srv.URL+"/v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingOpenAIModel, "hist-model"); err != nil {
+		t.Fatal(err)
+	}
+	prev := openAICompatKeyReader
+	openAICompatKeyReader = func() *string { return nil }
+	defer func() { openAICompatKeyReader = prev }()
+	session := "hist-same-selection"
+	builtinForget(session)
+	base := SelectionAskInput{
+		BookID: "book-hist", BookTitle: "书", Mode: "explain",
+		Selection: "选区原句在这里", VisibleText: "当前页可见的文字。",
+		CurrentSpineIndex: 1, TurnID: "turn-hist-1", SessionKey: session,
+		AllowFuture: true,
+	}
+	first, err := (Ai{}).Ask(context.Background(), base)
+	if err != nil || !first.OK {
+		t.Fatalf("first ask: %v %+v", err, first)
+	}
+	if len(bodies) == 0 || !strings.Contains(bodies[0], marker) {
+		t.Fatalf("allow-future request should include the later marker: %v", bodies)
+	}
+	base.AllowFuture = false
+	base.TurnID = "turn-hist-2"
+	second, err := (Ai{}).Ask(context.Background(), base)
+	if err != nil || !second.OK {
+		t.Fatalf("second ask: %v %+v", err, second)
+	}
+	if len(bodies) < 2 {
+		t.Fatal("second request was not sent")
+	}
+	if strings.Contains(bodies[1], marker) {
+		t.Fatalf("session history replayed later text: %s", bodies[1])
+	}
+	if !strings.Contains(bodies[1], "第1答") {
+		t.Fatalf("follow-up lost the previous answer: %s", bodies[1])
 	}
 }

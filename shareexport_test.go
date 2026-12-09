@@ -12,6 +12,36 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
+func TestAICardsStayOutOfShareExport(t *testing.T) {
+	origin := "ai"
+	bookID := "book-ai"
+	book := Book{ID: bookID, Title: "测试书"}
+	highlights := []Highlight{{
+		ID: "h1", BookID: bookID, Text: "河上有船", Color: "yellow", CreatedAt: 1,
+	}}
+	cards := []Card{
+		{
+			ID: "ai1", Type: "text", Title: strPtr("AI 解释"), Quote: strPtr("河上有船"),
+			Body: strPtr("问：解释这段文字\n\n答：凶手其实是管家"), SourceBookID: &bookID,
+			Origin: &origin, CreatedAt: 2,
+		},
+		{
+			ID: "mine", Type: "text", Quote: strPtr("河上有船"), Body: strPtr("我自己的笔记"),
+			SourceBookID: &bookID, CreatedAt: 3,
+		},
+	}
+	items := collectShareItems(book, highlights, cards)
+	if len(items) != 1 {
+		t.Fatalf("AI card should not become its own passage: %+v", items)
+	}
+	if strings.Contains(items[0].Note, "管家") || strings.Contains(items[0].Note, "问：") {
+		t.Fatalf("AI answer was exported as a reader note: %+v", items[0])
+	}
+	if !strings.Contains(items[0].Note, "我自己的笔记") {
+		t.Fatalf("reader note was dropped with the AI card: %+v", items[0])
+	}
+}
+
 func TestCollectShareItemsAndSelection(t *testing.T) {
 	author := "曹雪芹"
 	note := "这是私密的想法不要出现"

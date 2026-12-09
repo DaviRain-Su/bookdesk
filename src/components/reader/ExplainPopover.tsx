@@ -16,7 +16,7 @@ import type { ExplainSession } from "./useEpubReader";
 interface Props {
   session: ExplainSession;
   onClose: () => void;
-  onSave: (answer: string) => Promise<void> | void;
+  onSave: (answer: string) => Promise<boolean | void> | boolean | void;
 }
 
 export default function ExplainPopover({ session, onClose, onSave }: Props) {
@@ -84,7 +84,8 @@ export default function ExplainPopover({ session, onClose, onSave }: Props) {
     if (!canSave) return;
     setSaving(true);
     try {
-      await onSave(transcript);
+      const savedCard = await onSave(transcript);
+      if (savedCard === false) return;
       setSaved(true);
     } finally {
       setSaving(false);

@@ -161,6 +161,9 @@ func migrate(d *sqlite.DB) error {
 	if err := ensureColumn(d, "cards", "quote_page_label", "ALTER TABLE cards ADD COLUMN quote_page_label TEXT"); err != nil {
 		return err
 	}
+	if err := ensureColumn(d, "cards", "origin", "ALTER TABLE cards ADD COLUMN origin TEXT"); err != nil {
+		return err
+	}
 
 	// 中文按二元组建 FTS5 索引；建不出来时退回 instr 子串搜索。
 	if _, err := d.Execute(ctx, `CREATE VIRTUAL TABLE IF NOT EXISTS book_text_fts USING fts5(
@@ -723,11 +726,11 @@ func upsertCard(card Card) error {
 		quotePage = optStringArg(loc.PageLabel)
 	}
 	_, err = d.Execute(context.Background(),
-		`INSERT INTO cards (id, type, title, body, quote, quote_book_id, quote_cfi, quote_spine_index, quote_href, quote_char_offset, quote_page_label, image_rel_path, source_book_id, character_name, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET type = excluded.type, title = excluded.title, body = excluded.body, quote = excluded.quote, quote_book_id = excluded.quote_book_id, quote_cfi = excluded.quote_cfi, quote_spine_index = excluded.quote_spine_index, quote_href = excluded.quote_href, quote_char_offset = excluded.quote_char_offset, quote_page_label = excluded.quote_page_label, image_rel_path = excluded.image_rel_path, source_book_id = excluded.source_book_id, character_name = excluded.character_name, updated_at = excluded.updated_at`,
+		`INSERT INTO cards (id, type, title, body, quote, quote_book_id, quote_cfi, quote_spine_index, quote_href, quote_char_offset, quote_page_label, image_rel_path, source_book_id, character_name, origin, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET type = excluded.type, title = excluded.title, body = excluded.body, quote = excluded.quote, quote_book_id = excluded.quote_book_id, quote_cfi = excluded.quote_cfi, quote_spine_index = excluded.quote_spine_index, quote_href = excluded.quote_href, quote_char_offset = excluded.quote_char_offset, quote_page_label = excluded.quote_page_label, image_rel_path = excluded.image_rel_path, source_book_id = excluded.source_book_id, character_name = excluded.character_name, origin = excluded.origin, updated_at = excluded.updated_at`,
 		card.ID, card.Type, optStringArg(card.Title), optStringArg(card.Body), optStringArg(card.Quote), quoteBookID, quoteCFI, quoteSpineIndex, quoteHref, quoteCharOffset, quotePage,
-		optStringArg(card.ImageRelPath), optStringArg(card.SourceBookID), optStringArg(card.CharacterName), card.CreatedAt, card.UpdatedAt)
+		optStringArg(card.ImageRelPath), optStringArg(card.SourceBookID), optStringArg(card.CharacterName), optStringArg(card.Origin), card.CreatedAt, card.UpdatedAt)
 	return err
 }
 
@@ -737,7 +740,7 @@ func listCards() ([]Card, error) {
 		return nil, err
 	}
 	rows, err := d.Query(context.Background(),
-		"SELECT id, type, title, body, quote, quote_book_id, quote_cfi, quote_spine_index, quote_href, quote_char_offset, image_rel_path, source_book_id, character_name, created_at, updated_at, quote_page_label FROM cards ORDER BY created_at ASC")
+		"SELECT id, type, title, body, quote, quote_book_id, quote_cfi, quote_spine_index, quote_href, quote_char_offset, image_rel_path, source_book_id, character_name, created_at, updated_at, quote_page_label, origin FROM cards ORDER BY created_at ASC")
 	if err != nil {
 		return nil, err
 	}
@@ -764,6 +767,7 @@ func listCards() ([]Card, error) {
 			ImageRelPath:  asOptString(row[10]),
 			SourceBookID:  asOptString(row[11]),
 			CharacterName: asOptString(row[12]),
+			Origin:        asOptString(row[16]),
 			CreatedAt:     asInt(row[13]),
 			UpdatedAt:     asInt(row[14]),
 		})
