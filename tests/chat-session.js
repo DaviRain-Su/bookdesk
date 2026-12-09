@@ -119,7 +119,7 @@ try {
   assert(turns.length === 1, `A 连点产生了 ${turns.length} 个请求`);
   assert(matching("Ai.Cancel").length === 0, "重复点击误触了停止");
   const turnA = turns[0];
-  assert(turnA.input.sessionKey === "session-A", "A 请求使用了错误的 session key");
+  assert(turnA.input.sessionKey === "session-A\u001f0\u001fhere", "A 请求使用了错误的 session key");
   emit(turnA, "tool", "A 工具运行中");
   assert(document.querySelector(".chat-tool-status")?.textContent === "A 工具运行中", "A 工具状态未显示");
 
@@ -130,7 +130,7 @@ try {
   click('.chat-send[title="发送"]');
   await until(() => turns.length === 2, "B 请求发出");
   const turnB = turns[1];
-  assert(turnB.input.sessionKey === "session-B", "B 请求使用了错误的 session key");
+  assert(turnB.input.sessionKey === "session-B\u001f0\u001fhere", "B 请求使用了错误的 session key");
   emit(turnB, "text", "B-流");
 
   renderTarget(targetA);

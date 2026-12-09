@@ -7,6 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -205,6 +208,9 @@ func TestOpenAICompatRefusesRemoteHTTPKey(t *testing.T) {
 			t.Fatalf("%s should be loopback: %q %v", base, got, err)
 		}
 	}
+	if _, err := openAIAuthorization("http://8.8.8.8/v1", "sk-public"); err == nil {
+		t.Fatal("a keyed plaintext request to 8.8.8.8 was allowed")
+	}
 }
 
 func TestOpenAICompatIdleBeforeHeadersIsTimeout(t *testing.T) {
@@ -263,4 +269,124 @@ func TestOpenAICompatIdleTimeoutDoesNotSucceed(t *testing.T) {
 	if reply.OK || !strings.Contains(reply.Text, "开始") {
 		t.Fatalf("idle timeout should not store a successful partial: %+v", reply)
 	}
+	if strings.Contains(reply.Message, "无法解析") || !strings.Contains(reply.Message, "超时") {
+		t.Fatalf("headers then silence should be a timeout: %+v", reply)
+	}
+}
+
+func TestOpenAICompatCallerCancelIsNotTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-r.Context().Done():
+		case <-timer.C:
+		}
+	}))
+	defer srv.Close()
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		cancel()
+	}()
+	reply := (openaiCompatProvider{}).Stream(ctx, nil, "turn-oai-cancel", ChatRequest{
+		BaseURL: srv.URL + "/v1", Model: "local",
+		Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+	})
+	if reply.OK || !strings.Contains(reply.Message, "已取消") || strings.Contains(reply.Message, "超时") {
+		t.Fatalf("caller cancel was reported as a timeout: %+v", reply)
+	}
+}
+
+func TestOpenAICompatUsesHTTPProxy(t *testing.T) {
+	if os.Getenv("BOOKDESK_PROXY_CHILD") == "1" {
+		reply := (openaiCompatProvider{}).Stream(context.Background(), nil, "turn-oai-proxy", ChatRequest{
+			BaseURL: "http://upstream.test/v1", Model: "local",
+			Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+		})
+		if !reply.OK || reply.Text != "ok" {
+			t.Fatalf("proxy request failed: %+v", reply)
+		}
+		return
+	}
+	var hits int
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer proxy.Close()
+	// 进程里第一次拨号会把代理环境缓存住。子进程在第一次请求前就带上 HTTP_PROXY，
+	// 和用户启动应用时环境里已经有代理一样。
+	cmd := exec.Command(os.Args[0], "-test.run=^TestOpenAICompatUsesHTTPProxy$", "-test.count=1")
+	cmd.Env = proxyTestEnv(proxy.URL)
+	out, err := cmd.CombinedOutput()
+	if err != nil || hits != 1 {
+		t.Fatalf("proxy hits=%d err=%v\n%s", hits, err, out)
+	}
+}
+
+func proxyTestEnv(proxyURL string) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		key, _, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(key) {
+		case "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY":
+			continue
+		default:
+			env = append(env, kv)
+		}
+	}
+	return append(env,
+		"BOOKDESK_PROXY_CHILD=1",
+		"HTTP_PROXY="+proxyURL,
+		"http_proxy="+proxyURL,
+		"HTTPS_PROXY="+proxyURL,
+		"https_proxy="+proxyURL,
+		"NO_PROXY=",
+		"no_proxy=",
+	)
+}
+
+func TestOpenAICompatReusesConnections(t *testing.T) {
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer local.Close()
+	beforeG := runtime.NumGoroutine()
+	beforeFD := countFDs(t)
+	for i := 0; i < 40; i++ {
+		got := (openaiCompatProvider{}).Stream(context.Background(), nil, fmt.Sprintf("turn-oai-reuse-%d", i), ChatRequest{
+			BaseURL: local.URL + "/v1", Model: "local",
+			Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+		})
+		if !got.OK {
+			t.Fatalf("request %d: %+v", i, got)
+		}
+	}
+	time.Sleep(30 * time.Millisecond)
+	runtime.GC()
+	if grown := runtime.NumGoroutine() - beforeG; grown > 12 {
+		t.Fatalf("goroutines grew by %d", grown)
+	}
+	if grown := countFDs(t) - beforeFD; grown > 16 {
+		t.Fatalf("file descriptors grew by %d", grown)
+	}
+}
+
+func countFDs(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(entries)
 }

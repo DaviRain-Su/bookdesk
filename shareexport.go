@@ -28,16 +28,7 @@ func normalizeShareText(s string) string {
 }
 
 func isAICard(card Card) bool {
-	if deref(card.Origin) == "ai" {
-		return true
-	}
-	switch deref(card.Title) {
-	case "AI 解释", "问 AI", "AI 翻译":
-		body := deref(card.Body)
-		return strings.Contains(body, "问：") && strings.Contains(body, "答：")
-	default:
-		return false
-	}
+	return deref(card.Origin) == "ai"
 }
 
 func cardBelongsToBook(card Card, bookID string) bool {

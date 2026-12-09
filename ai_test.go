@@ -660,12 +660,32 @@ func TestSessionHistoryDoesNotReplayFutureContext(t *testing.T) {
 	}
 }
 
-func TestOverlongVisibleTextUsesShorterCap(t *testing.T) {
-	marker := "PAST_REAL_PAGE"
-	visible := strings.Repeat("甲", 800) + marker + strings.Repeat("乙", 800)
-	excerpt := visiblePageExcerpt(visible)
-	if strings.Contains(excerpt, marker) || len(excerpt) > maxUntrustedPageBytes {
-		t.Fatalf("untrusted page kept too much: len=%d", len(excerpt))
+func TestLargePageIsNotCutByTheByteCap(t *testing.T) {
+	page := strings.Repeat("字", 1080)
+	if len(page) < 3000 {
+		t.Fatalf("fixture is not a large page: %d", len(page))
+	}
+	if got := pageNeedle(page); got != page {
+		t.Fatalf("large page was cut: %d vs %d", len(got), len(page))
+	}
+}
+
+func TestChapterSizedVisibleTextStopsAtParagraphs(t *testing.T) {
+	parts := make([]string, 20)
+	for i := range parts {
+		parts[i] = fmt.Sprintf("第%d段普通内容。", i+1)
+	}
+	parts[6] += strings.Repeat("甲", 2500)
+	visible := strings.Join(parts, "\n")
+	if len(visible) <= maxTrustedPageBytes {
+		t.Fatalf("fixture is not chapter-sized: %d", len(visible))
+	}
+	excerpt := pageNeedle(visible)
+	if strings.Contains(excerpt, "第7段") || strings.Contains(excerpt, "第10段") {
+		t.Fatalf("chapter payload passed paragraph 6: %s", excerpt)
+	}
+	if !strings.Contains(excerpt, "第1段") || !strings.Contains(excerpt, "第6段") {
+		t.Fatalf("lost the opening paragraphs: %s", excerpt)
 	}
 }
 
@@ -769,10 +789,10 @@ func TestBindReadingSessionForgetsAgentMemory(t *testing.T) {
 	if err := setSetting(settingPiPrefix+"\x1f"+future, "pi-session"); err != nil {
 		t.Fatal(err)
 	}
-	if got := bindReadingSession(base, 3, true); got != future {
+	if got := bindReadingSession(base, "", 3, true, ""); got != future {
 		t.Fatalf("future key = %q", got)
 	}
-	here := bindReadingSession(base, 3, false)
+	here := bindReadingSession(base, "", 3, false, "")
 	if here == future {
 		t.Fatal("turning off later chapters kept the same agent session")
 	}
@@ -785,4 +805,160 @@ func TestBindReadingSessionForgetsAgentMemory(t *testing.T) {
 	if storedSessionID(nativePi, future) != "" {
 		t.Fatal("native session was not forgotten")
 	}
+}
+
+func TestScopedReadingKeyIncludesChapter(t *testing.T) {
+	if scopedReadingKey("same-base", 0, false) == scopedReadingKey("same-base", 2, false) {
+		t.Fatal("backend session key ignored the chapter")
+	}
+}
+
+func TestChatAcrossChaptersDoesNotShareMemory(t *testing.T) {
+	bodies := openChatFixture(t, "book-ch", []ChapterRow{
+		{SpineIndex: 0, Href: "c0.xhtml", Text: "第一章开头。"},
+		{SpineIndex: 2, Href: "c2.xhtml", Text: "第三章开头。"},
+	})
+	base := ChatInput{
+		BookID: "book-ch", BookTitle: "书", CharacterName: "甲",
+		Question: "你是谁", VisibleText: "第一章开头。",
+		CurrentSpineIndex: 0, TurnID: "turn-ch-1", SessionKey: "chat:book-ch:甲",
+	}
+	if reply, err := (Ai{}).Chat(context.Background(), base); err != nil || !reply.OK {
+		t.Fatalf("first chat: %v %+v", err, reply)
+	}
+	base.CurrentSpineIndex = 2
+	base.VisibleText = "第三章开头。"
+	base.TurnID = "turn-ch-2"
+	base.Question = "再说一次"
+	if reply, err := (Ai{}).Chat(context.Background(), base); err != nil || !reply.OK {
+		t.Fatalf("second chat: %v %+v", err, reply)
+	}
+	if len(*bodies) < 2 || strings.Contains((*bodies)[1], "第1答") {
+		t.Fatalf("another chapter reused the previous answer: %v", *bodies)
+	}
+}
+
+func TestSameChapterPageBackForgetsLaterMemory(t *testing.T) {
+	early := "第一页开头普通句子。"
+	late := "LATEINCH2这一页在后面。"
+	chapter := early + strings.Repeat("间", 120) + late
+	bodies := openChatFixture(t, "book-page", []ChapterRow{
+		{SpineIndex: 0, Href: "c.xhtml", Text: chapter},
+	})
+	base := ChatInput{
+		BookID: "book-page", BookTitle: "书", CharacterName: "甲",
+		Question: "你是谁", VisibleText: late,
+		CurrentSpineIndex: 0, TurnID: "turn-page-1", SessionKey: "chat:book-page:甲",
+	}
+	if reply, err := (Ai{}).Chat(context.Background(), base); err != nil || !reply.OK {
+		t.Fatalf("late page: %v %+v", err, reply)
+	}
+	base.VisibleText = early
+	base.TurnID = "turn-page-2"
+	base.Question = "回到前面"
+	if reply, err := (Ai{}).Chat(context.Background(), base); err != nil || !reply.OK {
+		t.Fatalf("early page: %v %+v", err, reply)
+	}
+	if len(*bodies) < 2 || strings.Contains((*bodies)[1], "第1答") || strings.Contains((*bodies)[1], "LATEINCH2") {
+		t.Fatalf("paging back reused the later page: %v", *bodies)
+	}
+}
+
+func TestRestartDropsASessionPastTheCurrentPage(t *testing.T) {
+	early := "第一页开头普通句子。"
+	late := "LATEINCH2这一页在后面。"
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertBook(Book{
+		ID: "book-restart", Title: "书", EpubRelPath: "books/book-restart/book.epub", ImportedAt: nowSeconds(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertChapters("book-restart", []ChapterRow{
+		{SpineIndex: 0, Href: "c.xhtml", Text: early + strings.Repeat("间", 120) + late},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	agent := &acpAgent{sessions: map[string]string{}, command: "fake-agent"}
+	acpKillMu.Lock()
+	prevAgent := acpCurrent
+	acpCurrent = agent
+	acpKillMu.Unlock()
+	defer func() {
+		acpKillMu.Lock()
+		acpCurrent = prevAgent
+		acpKillMu.Unlock()
+	}()
+	base := "ask:book-restart:0:here:abc"
+	readingSessionMu.Lock()
+	delete(lastScopedSession, base)
+	readingSessionMu.Unlock()
+	scoped := bindReadingSession(base, "book-restart", 0, false, late)
+	agent.sessions[scoped] = "late-session"
+	if err := setSetting(settingPiPrefix+"\x1f"+scoped, "pi-late"); err != nil {
+		t.Fatal(err)
+	}
+	readingSessionMu.Lock()
+	delete(lastScopedSession, base)
+	readingSessionMu.Unlock()
+	if got := bindReadingSession(base, "book-restart", 0, false, early); got != scoped {
+		t.Fatalf("page back changed the chapter key: %q", got)
+	}
+	if cachedSession(agent, scoped) != "" || storedSessionID(nativePi, scoped) != "" {
+		t.Fatal("restart loaded a session from a later page")
+	}
+}
+
+func openChatFixture(t *testing.T, bookID string, chapters []ChapterRow) *[]string {
+	t.Helper()
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertBook(Book{
+		ID: bookID, Title: "书", EpubRelPath: "books/" + bookID + "/book.epub", ImportedAt: nowSeconds(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertChapters(bookID, chapters); err != nil {
+		t.Fatal(err)
+	}
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"第%d答\"}}]}\n\n", len(bodies))
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	if err := setSetting(settingEngine, engineOpenAI); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingOpenAIBase, srv.URL+"/v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingOpenAIModel, "chat-model"); err != nil {
+		t.Fatal(err)
+	}
+	prev := openAICompatKeyReader
+	openAICompatKeyReader = func() *string { return nil }
+	t.Cleanup(func() { openAICompatKeyReader = prev })
+	return &bodies
 }

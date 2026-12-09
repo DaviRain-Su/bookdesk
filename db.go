@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -164,7 +165,7 @@ func migrate(d *sqlite.DB) error {
 	if err := ensureColumn(d, "cards", "origin", "ALTER TABLE cards ADD COLUMN origin TEXT"); err != nil {
 		return err
 	}
-	if err := markLegacyAICards(d); err != nil {
+	if err := backfillAICardOrigins(d); err != nil {
 		return err
 	}
 
@@ -711,12 +712,48 @@ func setHighlightColor(id, color string) error {
 	return err
 }
 
-func markLegacyAICards(d *sqlite.DB) error {
-	_, err := d.Execute(context.Background(), `UPDATE cards SET origin = 'ai'
-WHERE (origin IS NULL OR origin = '')
-  AND title IN ('AI 解释', '问 AI', 'AI 翻译')
-  AND body LIKE '%问：%' AND body LIKE '%答：%'`)
-	return err
+// backfillAICardOrigins 只给画布上 kind 为 ai 的旧卡片补 origin。
+// 读者自己写的「问 AI」笔记不会被改，已经标过的卡片也不会在每次启动时再写一遍。
+func backfillAICardOrigins(d *sqlite.DB) error {
+	rows, err := d.Query(context.Background(), "SELECT nodes_json FROM whiteboards")
+	if err != nil {
+		return err
+	}
+	seen := map[string]struct{}{}
+	for _, row := range rows.Values {
+		for _, id := range aiCardIDsInNodes(asString(row[0])) {
+			seen[id] = struct{}{}
+		}
+	}
+	for id := range seen {
+		if _, err := d.Execute(context.Background(), `UPDATE cards SET origin = 'ai' WHERE id = ? AND (origin IS NULL OR origin = '')`, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func aiCardIDsInNodes(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var nodes []struct {
+		Data struct {
+			CardID string `json:"cardId"`
+			Kind   string `json:"kind"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(raw), &nodes); err != nil {
+		return nil
+	}
+	var ids []string
+	for _, node := range nodes {
+		if node.Data.Kind == "ai" && strings.TrimSpace(node.Data.CardID) != "" {
+			ids = append(ids, node.Data.CardID)
+		}
+	}
+	return ids
 }
 
 // ---------- cards ----------

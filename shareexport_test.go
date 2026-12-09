@@ -12,17 +12,24 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
-func TestLegacyAICardWithoutOriginIsNotANote(t *testing.T) {
+func TestReaderAuthoredAskCardStaysANote(t *testing.T) {
 	bookID := "book-legacy"
 	book := Book{ID: bookID, Title: "测试书"}
-	cards := []Card{{
-		ID: "old-ai", Type: "text", Title: strPtr("AI 解释"), Quote: strPtr("河上有船"),
-		Body:         strPtr("问：解释这段文字\n\n答：凶手其实是管家"),
+	reader := Card{
+		ID: "reader", Type: "text", Title: strPtr("问 AI"), Quote: strPtr("河上有船"),
+		Body:         strPtr("问：这段怎么读\n\n答：我自己的想法"),
 		SourceBookID: &bookID, CreatedAt: 1,
-	}}
-	items := collectShareItems(book, nil, cards)
-	if len(items) != 0 {
-		t.Fatalf("legacy AI card was exported: %+v", items)
+	}
+	items := collectShareItems(book, nil, []Card{reader})
+	if len(items) != 1 || !strings.Contains(items[0].Note, "我自己的想法") {
+		t.Fatalf("reader card was treated as an AI card: %+v", items)
+	}
+	if isAICard(reader) || isAICard(Card{Title: strPtr("AI 解释"), Body: strPtr("问：a\n答：b")}) || isAICard(Card{Body: strPtr("问：a\n答：b")}) {
+		t.Fatal("title or 问答 body still counts as an AI card")
+	}
+	origin := "ai"
+	if !isAICard(Card{Title: strPtr("读书笔记"), Origin: &origin}) {
+		t.Fatal("renamed card with origin=ai was not recognized")
 	}
 }
 
@@ -67,21 +74,43 @@ func TestAICardOriginRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := d.Execute(context.Background(),
-		`INSERT INTO cards (id, type, title, body, created_at, updated_at) VALUES (?, 'text', 'AI 解释', ?, 1, 1)`,
-		"legacy-row", "问：旧\n\n答：旧回答"); err != nil {
+		`INSERT INTO cards (id, type, title, body, created_at, updated_at) VALUES (?, 'text', ?, ?, 1, 1)`,
+		"legacy-row", "读书笔记", "后来改过标题的回答"); err != nil {
 		t.Fatal(err)
 	}
-	if err := markLegacyAICards(d); err != nil {
+	if _, err := d.Execute(context.Background(),
+		`INSERT INTO cards (id, type, title, body, created_at, updated_at) VALUES (?, 'text', '问 AI', ?, 1, 1)`,
+		"reader-row", "问：读者的问题\n\n答：读者自己写的"); err != nil {
+		t.Fatal(err)
+	}
+	nodes := `[{"id":"n1","data":{"kind":"ai","cardId":"legacy-row"}},{"id":"n2","data":{"kind":"text","cardId":"reader-row"}}]`
+	if err := saveBoard(BoardData{ID: "board-legacy", Name: "画布", NodesJSON: nodes, UpdatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := backfillAICardOrigins(d); err != nil {
+		t.Fatal(err)
+	}
+	if err := backfillAICardOrigins(d); err != nil {
 		t.Fatal(err)
 	}
 	cards, err = listCards()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, card := range cards {
-		if card.ID == "legacy-row" && deref(card.Origin) != "ai" {
-			t.Fatalf("legacy row was not marked: %+v", card)
+	var legacy, reader *Card
+	for i := range cards {
+		switch cards[i].ID {
+		case "legacy-row":
+			legacy = &cards[i]
+		case "reader-row":
+			reader = &cards[i]
 		}
+	}
+	if legacy == nil || deref(legacy.Origin) != "ai" {
+		t.Fatalf("canvas ai node was not backfilled: %+v", legacy)
+	}
+	if reader == nil || deref(reader.Origin) != "" {
+		t.Fatalf("reader card was rewritten: %+v", reader)
 	}
 }
 

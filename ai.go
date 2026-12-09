@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -48,9 +49,9 @@ const (
 	// maxGuardedBytes 封住「本章开头到当前页末尾」。超长时只留靠近当前页的尾部，
 	// 仍然不会带上这一页之后的文字。
 	maxGuardedBytes = 8000
-	// maxUntrustedPageBytes 用于客户端交来的文字明显超过一页时。
-	// 这时不能再信开头的 3000 字节，那往往已经盖过真实的这一页。
-	maxUntrustedPageBytes = 1400
+	// maxTrustedPageBytes 以内的可见文字整段相信，大字号的一页也能放下。
+	// 更长的几乎是整章，只留开头几段。
+	maxTrustedPageBytes = 6000
 )
 
 // spoilerGuardInstruction 是每条阅读类系统提示里的固定段。
@@ -334,27 +335,57 @@ func capToPageEnd(chapter string, end, limit int) string {
 // pageNeedle 只相信客户端「可见页」开头的一页那么长。
 // epub.js 分页时 iframe 和整章一样宽，客户端可能把整章都交过来。
 // 用整章去定位会把页尾锚在章末，超长截断再留下结局。多出来的尾巴直接丢掉。
-func pageNeedle(visible string) string {
-	visible = strings.TrimSpace(visible)
-	if visible == "" {
+func cutToByteLimit(text string, limit int) string {
+	if text == "" || limit <= 0 {
 		return ""
 	}
-	limit := maxVisibleBytes
-	if len(visible) > maxVisibleBytes {
-		limit = maxUntrustedPageBytes
-	}
-	if len(visible) <= limit {
-		return visible
+	if len(text) <= limit {
+		return text
 	}
 	end := 0
-	for end < len(visible) {
-		_, size := utf8.DecodeRuneInString(visible[end:])
+	for end < len(text) {
+		_, size := utf8.DecodeRuneInString(text[end:])
 		if size <= 0 || end+size > limit {
 			break
 		}
 		end += size
 	}
-	return strings.TrimSpace(visible[:end])
+	return strings.TrimSpace(text[:end])
+}
+
+func firstParagraphs(text string, n int) string {
+	parts := strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' })
+	var chunks []string
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			chunks = append(chunks, part)
+		}
+	}
+	if len(chunks) <= 1 {
+		chunks = nil
+		for _, part := range strings.Split(text, "。") {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				chunks = append(chunks, part)
+			}
+		}
+	}
+	if len(chunks) > n {
+		chunks = chunks[:n]
+	}
+	return cutToByteLimit(strings.Join(chunks, "\n"), 900)
+}
+
+func pageNeedle(visible string) string {
+	visible = strings.TrimSpace(visible)
+	if visible == "" {
+		return ""
+	}
+	if len(visible) <= maxTrustedPageBytes {
+		return visible
+	}
+	return firstParagraphs(visible, 6)
 }
 
 // visiblePageExcerpt 是真正附在请求里的「这一页」，同样不超过一页。
@@ -789,7 +820,7 @@ func (Ai) Chat(ctx context.Context, input ChatInput) (ChatReply, error) {
 	if sessionKey == "" {
 		sessionKey = input.BookID + ":" + input.CharacterName
 	}
-	sessionKey = bindReadingSession(sessionKey, input.CurrentSpineIndex, input.AllowFuture)
+	sessionKey = bindReadingSession(sessionKey, input.BookID, input.CurrentSpineIndex, input.AllowFuture, input.VisibleText)
 	engine := readSetting(settingEngine, defaultEngine)
 	if engine == "acp" {
 		config := agentConfig()
@@ -972,8 +1003,10 @@ func selectionUserMessage(input SelectionAskInput) (system, user string) {
 
 // selectionMemoryText 是写进会话记忆的那一句，不含书页上下文。
 // 追问要记得问答，但不能把上一轮的后文再贴回去。
-// bindReadingSession 把阅读位置和「允许后续章节」写进会话键。
-// 位置后退或关掉后文时，忘掉上一档的 Agent 会话和内置记忆，避免后文留在默认的 ACP 会话里。
+// bindReadingSession 把章节和「允许后续章节」写进会话键。
+// 同一章里往回翻、离开再回来、或重启后停在更早的位置时，忘掉已经看过更后面的会话。
+const settingReadFurthest = "ai.readFurthest"
+
 func scopedReadingKey(base string, spine int64, allowFuture bool) string {
 	flag := "here"
 	if allowFuture {
@@ -986,12 +1019,52 @@ func scopedReadingKey(base string, spine int64, allowFuture bool) string {
 	return fmt.Sprintf("%s\x1f%d\x1f%s", base, spine, flag)
 }
 
+func readFurthest(scoped string) int {
+	stored, err := getSetting(settingReadFurthest + "\x1f" + scoped)
+	if err != nil || stored == nil {
+		return -1
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(*stored))
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+func writeFurthest(scoped string, pos int) {
+	_ = setSetting(settingReadFurthest+"\x1f"+scoped, strconv.Itoa(pos))
+}
+
+func visibleOffset(bookID string, spine int64, visible string) (int, bool) {
+	bookID = strings.TrimSpace(bookID)
+	if bookID == "" {
+		return 0, false
+	}
+	row, ok, err := chapterAt(bookID, spine)
+	if err != nil || !ok {
+		return 0, false
+	}
+	needle := strings.TrimSpace(pageNeedle(visible))
+	if needle == "" {
+		return 0, false
+	}
+	if start, _, found := findNormalized(row.Text, needle); found {
+		return start, true
+	}
+	head := strings.TrimSpace(firstRunes(needle, 24))
+	if head == "" {
+		return 0, false
+	}
+	start, _, found := findNormalized(row.Text, head)
+	return start, found
+}
+
 var (
 	readingSessionMu  sync.Mutex
 	lastScopedSession = map[string]string{}
 )
 
-func bindReadingSession(base string, spine int64, allowFuture bool) string {
+func bindReadingSession(base, bookID string, spine int64, allowFuture bool, visible string) string {
 	scoped := scopedReadingKey(base, spine, allowFuture)
 	logical := strings.TrimSpace(base)
 	if logical == "" {
@@ -1004,6 +1077,18 @@ func bindReadingSession(base string, spine int64, allowFuture bool) string {
 	if prev != "" && prev != scoped {
 		acpForgetSession(prev)
 		builtinForget(prev)
+	}
+	pos, posOK := visibleOffset(bookID, spine, visible)
+	if !posOK {
+		return scoped
+	}
+	furthest := readFurthest(scoped)
+	if furthest >= 0 && pos < furthest {
+		acpForgetSession(scoped)
+		builtinForget(scoped)
+	}
+	if furthest < 0 || pos != furthest {
+		writeFurthest(scoped, pos)
 	}
 	return scoped
 }
@@ -1049,7 +1134,7 @@ func (Ai) Ask(ctx context.Context, input SelectionAskInput) (ChatReply, error) {
 	if sessionKey == "" {
 		sessionKey = "selection-ask"
 	}
-	sessionKey = bindReadingSession(sessionKey, input.CurrentSpineIndex, input.AllowFuture)
+	sessionKey = bindReadingSession(sessionKey, input.BookID, input.CurrentSpineIndex, input.AllowFuture, input.VisibleText)
 	engine := readSetting(settingEngine, defaultEngine)
 	if engine == "acp" {
 		config := agentConfig()

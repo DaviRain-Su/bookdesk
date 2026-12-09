@@ -33,6 +33,29 @@ function cleanPageText(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
+/** 探针必须落在页内。贴着右缘或下缘会读到下一页的最后一行。 */
+export function visibleProbePoint(
+  view: ClientWindow,
+  edge: "start" | "end",
+  vertical: boolean,
+): { x: number; y: number } {
+  const inset = 1;
+  switch (edge) {
+    case "start":
+      return vertical
+        ? { x: view.right - inset, y: view.top + inset }
+        : { x: view.left + inset, y: view.top + inset };
+    case "end":
+      return vertical
+        ? { x: view.left + inset, y: view.bottom - inset }
+        : { x: view.right - inset, y: view.bottom - inset };
+    default: {
+      const unreachable: never = edge;
+      return unreachable;
+    }
+  }
+}
+
 /** 只取落在 view 里的文字。view 是文档坐标，不是 iframe 的整章尺寸。 */
 export function textInClientWindow(doc: Document, view: ClientWindow): string {
   const width = view.right - view.left;
@@ -41,14 +64,10 @@ export function textInClientWindow(doc: Document, view: ClientWindow): string {
   try {
     const writingMode = doc.defaultView?.getComputedStyle(doc.documentElement).writingMode || "";
     const vertical = writingMode.startsWith("vertical");
-    const start = doc.caretRangeFromPoint(
-      vertical ? view.right - 2 : view.left + 2,
-      view.top + 2,
-    );
-    const end = doc.caretRangeFromPoint(
-      vertical ? view.left + 2 : view.right - 2,
-      view.bottom - 2,
-    );
+    const startPoint = visibleProbePoint(view, "start", vertical);
+    const endPoint = visibleProbePoint(view, "end", vertical);
+    const start = doc.caretRangeFromPoint(startPoint.x, startPoint.y);
+    const end = doc.caretRangeFromPoint(endPoint.x, endPoint.y);
     if (start && end) {
       const range = doc.createRange();
       const ordered = start.compareBoundaryPoints(Range.START_TO_START, end) <= 0;
@@ -111,12 +130,11 @@ interface LocatedPage {
 }
 
 /**
- * 几何裁剪是一页的边界。epub.js 的页尾 CFI 常常指到整个文本节点，
- * 跨页的那一段会把下一页也算进来。有几何结果时以它为准。
+ * 几何裁剪是一页的边界。裁出来是空的就返回空，
+ * 不要退回 epub.js 的页尾 CFI，那一刀常常把下一段整段算进来。
  */
-export function chooseVisibleText(cfiText: string, geoText: string): string {
-  if (geoText) return geoText;
-  return cfiText;
+export function chooseVisibleText(_cfiText: string, geoText: string): string {
+  return geoText;
 }
 
 function geometryText(contents: Contents[], host: HTMLElement): string {

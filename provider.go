@@ -5,13 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -67,7 +67,21 @@ type openAIStreamChunk struct {
 }
 
 // 本地慢模型可以很久才吐完，但不能一直没有任何字节。空闲超时，而不是整段请求 5 分钟。
+// 测试可以改这个值；Stream 开头会抄进局部变量，看门狗不再读它。
 var openAIIdleTimeout = 5 * time.Minute
+
+// 从默认 Transport 克隆，才能沿用 HTTP(S)_PROXY，并复用连接。
+func newOpenAITransport() *http.Transport {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		return base.Clone()
+	}
+	return &http.Transport{Proxy: http.ProxyFromEnvironment, IdleConnTimeout: 90 * time.Second}
+}
+
+var (
+	openAITransport  = newOpenAITransport()
+	openAIHTTPClient = &http.Client{Transport: openAITransport}
+)
 
 func chatCompletionsURL(base string) string {
 	return strings.TrimRight(strings.TrimSpace(base), "/") + "/chat/completions"
@@ -163,12 +177,16 @@ func (openaiCompatProvider) Stream(ctx context.Context, win *mygo.Window, turnID
 	}
 
 	reqCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	var userStopped atomic.Bool
+	var idleFired atomic.Bool
 	stop := builtinRegister(turnID)
 	activity := make(chan struct{}, 1)
+	idle := openAIIdleTimeout
+	var watchdog sync.WaitGroup
+	watchdog.Add(1)
 	go func() {
-		timer := time.NewTimer(openAIIdleTimeout)
+		defer watchdog.Done()
+		timer := time.NewTimer(idle)
 		defer timer.Stop()
 		for {
 			select {
@@ -185,14 +203,19 @@ func (openaiCompatProvider) Stream(ctx context.Context, win *mygo.Window, turnID
 					default:
 					}
 				}
-				timer.Reset(openAIIdleTimeout)
+				timer.Reset(idle)
 			case <-timer.C:
+				idleFired.Store(true)
 				cancel()
 				return
 			}
 		}
 	}()
-	defer builtinUnregister(turnID)
+	defer func() {
+		cancel()
+		watchdog.Wait()
+		builtinUnregister(turnID)
+	}()
 
 	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, chatCompletionsURL(req.BaseURL), bytes.NewReader(body))
 	if err != nil {
@@ -203,17 +226,9 @@ func (openaiCompatProvider) Stream(ctx context.Context, win *mygo.Window, turnID
 		httpReq.Header.Set("authorization", "Bearer "+authKey)
 	}
 
-	client := &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: openAIIdleTimeout}}
-	resp, err := client.Do(httpReq)
+	resp, err := openAIHTTPClient.Do(httpReq)
 	if err != nil {
-		if userStopped.Load() {
-			return stoppedReply("")
-		}
-		var netErr net.Error
-		if reqCtx.Err() != nil || (errors.As(err, &netErr) && netErr.Timeout()) {
-			return ChatReply{OK: false, Message: "模型服务超时，没有返回内容。"}
-		}
-		return ChatReply{OK: false, Message: "连不上模型服务，请检查网络或设置里的 API 地址。"}
+		return classifyOpenAIFailure(ctx, userStopped.Load(), idleFired.Load(), "")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -282,30 +297,53 @@ func (openaiCompatProvider) Stream(ctx context.Context, win *mygo.Window, turnID
 		text.WriteString(delta)
 		emitAcpUpdate(win, turnID, "text", delta)
 	}
-	if err := scanner.Err(); err != nil && userStopped.Load() {
-		return stoppedReply(text.String())
-	}
-	if userStopped.Load() {
-		return stoppedReply(text.String())
-	}
+	_ = scanner.Err()
 	answer := strings.TrimSpace(text.String())
-	// 只有被截断的思维链、没有正式回答时，不当成答案。
-	if answer == "" && finishReason == "length" {
-		return ChatReply{OK: false, Message: "模型只返回了未完成的推理，没有给出回答。"}
-	}
-	if answer == "" {
+	if answer == "" && finishReason != "length" {
 		answer = strings.TrimSpace(reasoning.String())
-		if answer != "" {
+		if answer != "" && !idleFired.Load() && !userStopped.Load() && ctx.Err() == nil {
 			emitAcpUpdate(win, turnID, "text", answer)
 		}
+	}
+	return classifyOpenAIEnd(ctx, userStopped.Load(), idleFired.Load(), sawDone, finishReason, answer)
+}
+
+func classifyOpenAIFailure(parent context.Context, userStopped, idleFired bool, partial string) ChatReply {
+	if userStopped {
+		return stoppedReply(partial)
+	}
+	if parent.Err() != nil {
+		return ChatReply{OK: false, Message: "已取消。"}
+	}
+	if idleFired {
+		if strings.TrimSpace(partial) == "" {
+			return ChatReply{OK: false, Message: "模型服务超时，没有返回内容。"}
+		}
+		return ChatReply{OK: false, Text: strings.TrimSpace(partial), Message: "模型服务超时，回答可能不完整。"}
+	}
+	return ChatReply{OK: false, Message: "连不上模型服务，请检查网络或设置里的 API 地址。"}
+}
+
+func classifyOpenAIEnd(parent context.Context, userStopped, idleFired, sawDone bool, finishReason, answer string) ChatReply {
+	if userStopped {
+		return stoppedReply(answer)
+	}
+	if parent.Err() != nil {
+		return ChatReply{OK: false, Message: "已取消。"}
+	}
+	if idleFired {
+		return classifyOpenAIFailure(parent, false, true, answer)
+	}
+	if strings.TrimSpace(answer) == "" && finishReason == "length" {
+		return ChatReply{OK: false, Message: "模型只返回了未完成的推理，没有给出回答。"}
 	}
 	if !sawDone && finishReason == "" {
 		return incompleteReply(answer)
 	}
-	if answer == "" {
+	if strings.TrimSpace(answer) == "" {
 		return ChatReply{OK: false, Message: "模型没有返回文字，请再试一次。"}
 	}
-	return ChatReply{OK: true, Text: answer}
+	return ChatReply{OK: true, Text: strings.TrimSpace(answer)}
 }
 
 // streamHTTP 把非 Agent 的对话交给当前引擎：openai 走兼容通道，其余走 Anthropic。

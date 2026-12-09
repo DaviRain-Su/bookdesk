@@ -14,7 +14,7 @@ import {
   retainAskTurn,
   sessionKeyFor,
 } from "../src/lib/useAskSession";
-import { frameVisibleWindow, chooseVisibleText } from "../src/lib/visiblePage";
+import { chooseVisibleText, frameVisibleWindow, visibleProbePoint } from "../src/lib/visiblePage";
 import { canSaveAiCard } from "../src/lib/aiCard";
 import { chatSessionKey } from "../src/lib/chatSession";
 import { outboundAskMode, unclaimedRetainMs } from "../src/lib/useAskSession";
@@ -210,6 +210,20 @@ test("geometry wins when the CFI range runs into the next page", () => {
   const cfi = `${page}下一页才出现的句子。`;
   expect(chooseVisibleText(cfi, page)).toBe(page);
   expect(chooseVisibleText(cfi, page).includes("下一页")).toBe(false);
+  expect(chooseVisibleText("下一页的整段。", "")).toBe("");
+});
+
+test("page-end probe stays inside the page", () => {
+  const view = { left: 10, top: 20, right: 800, bottom: 600 };
+  const end = visibleProbePoint(view, "end", false);
+  expect(end.x).toBeLessThan(view.right);
+  expect(end.y).toBeLessThan(view.bottom);
+  expect(end.x).toBeGreaterThan(view.right - 4);
+  expect(end.y).toBeGreaterThan(view.bottom - 4);
+  const start = visibleProbePoint(view, "start", false);
+  expect(start.x).toBeGreaterThan(view.left);
+  expect(start.y).toBeGreaterThan(view.top);
+  expect(start.x).toBeLessThan(view.right);
 });
 
 test("a failed highlight does not still create the AI card", () => {
