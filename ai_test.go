@@ -170,7 +170,7 @@ func TestPostMessagesStreamDetailedEffort(t *testing.T) {
 	var gotTokens int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			MaxTokens    int64  `json:"max_tokens"`
+			MaxTokens    int64 `json:"max_tokens"`
 			OutputConfig struct {
 				Effort string `json:"effort"`
 			} `json:"output_config"`
@@ -306,6 +306,9 @@ func TestSelectionSystemPromptPerMode(t *testing.T) {
 	if !strings.Contains(explain, "解释") || !strings.Contains(explain, "不超过 200 字") {
 		t.Fatalf("explain prompt missing instruction: %s", explain)
 	}
+	if !strings.Contains(explain, "不得透露") || !strings.Contains(explain, "先验知识") {
+		t.Fatalf("explain prompt missing spoiler guard: %s", explain)
+	}
 	translate := selectionSystemPrompt("translate", "论语", false)
 	if !strings.Contains(translate, "翻译") {
 		t.Fatalf("translate prompt missing instruction: %s", translate)
@@ -326,7 +329,190 @@ func TestSelectionSystemPromptDetailed(t *testing.T) {
 	if strings.Contains(ask, "不超过 200 字") || !strings.Contains(ask, "长度不限") {
 		t.Fatalf("detailed ask should drop the length cap: %s", ask)
 	}
-	if translate := selectionSystemPrompt("translate", "论语", true); !strings.Contains(translate, "翻译") {
-		t.Fatalf("detailed translate should keep the translation prompt: %s", translate)
+	if translate := selectionSystemPrompt("translate", "论语", true); !strings.Contains(translate, "翻译") || !strings.Contains(translate, "不得透露") {
+		t.Fatalf("detailed translate should keep the translation prompt and the spoiler guard: %s", translate)
+	}
+}
+
+func TestReadThroughPageStopsBeforeLaterText(t *testing.T) {
+	const marker = "SECRET_ENDING_TOKEN_7f3a9c"
+	chapter := "本章开头已经读过。当前页可见的文字在这里。" + marker + "后文。"
+	got, ok := readThroughPage(chapter, "当前页可见的文字在这里。", maxGuardedBytes)
+	if !ok {
+		t.Fatal("expected to locate the visible page")
+	}
+	if !strings.Contains(got, "本章开头已经读过") {
+		t.Fatalf("earlier chapter text missing: %s", got)
+	}
+	if strings.Contains(got, marker) {
+		t.Fatalf("later text leaked into the guarded prefix: %s", got)
+	}
+}
+
+func TestReadThroughPageIgnoresPunctuationAndStops(t *testing.T) {
+	const marker = "SECRET_ENDING_TOKEN_7f3a9c"
+	chapter := "开头。他说：「当前页可见的文字，在这里。」" + marker
+	got, ok := readThroughPage(chapter, "当前页可见的文字在这里", maxGuardedBytes)
+	if !ok {
+		t.Fatal("punctuation differences should still locate the page")
+	}
+	if strings.Contains(got, marker) {
+		t.Fatalf("punctuation-tolerant match leaked later text: %s", got)
+	}
+	if !strings.Contains(got, "开头") {
+		t.Fatalf("missing text before the page: %s", got)
+	}
+}
+
+func TestReadThroughPageUnknownVisibleDoesNotSendChapter(t *testing.T) {
+	_, ok := readThroughPage("整章都是后文 SECRET_ENDING_TOKEN_7f3a9c", "这一页上的另一句话", maxGuardedBytes)
+	if ok {
+		t.Fatal("an unlocated page must not return the rest of the chapter")
+	}
+}
+
+func TestReadThroughPageCapsWithoutPassingThePage(t *testing.T) {
+	const marker = "SECRET_ENDING_TOKEN_7f3a9c"
+	chapter := strings.Repeat("甲", 5000) + "页尾可见。" + marker
+	got, ok := readThroughPage(chapter, "页尾可见。", maxGuardedBytes)
+	if !ok {
+		t.Fatal("expected to locate the page")
+	}
+	if strings.Contains(got, marker) {
+		t.Fatal("byte cap crossed the page end")
+	}
+	if !strings.Contains(got, "页尾可见") {
+		t.Fatalf("cap dropped the visible page: %s", got)
+	}
+	if len(got) > maxGuardedBytes {
+		t.Fatalf("guarded prefix longer than the cap: %d", len(got))
+	}
+}
+
+// 泄密探针：阅读位置之后埋一个标记，默认请求体里不能出现它。
+// 同一章后半和更后的 spine 都要挡住；本章开头到当前页的文字要在。
+func TestLeakProbeMarkerAbsentFromRequest(t *testing.T) {
+	const (
+		laterInChapter = "SECRET_ENDING_TOKEN_7f3a9c"
+		laterChapter   = "LATER_CHAPTER_TOKEN_b21e"
+	)
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+
+	if err := insertBook(Book{
+		ID:          "book-leak",
+		Title:       "防剧透测试",
+		EpubRelPath: "books/book-leak/book.epub",
+		ImportedAt:  nowSeconds(),
+	}); err != nil {
+		t.Fatalf("insertBook: %v", err)
+	}
+	if err := insertChapters("book-leak", []ChapterRow{
+		{SpineIndex: 0, Href: "ch1.xhtml", Text: "第一章开头。同一句话在前面出现过。"},
+		{SpineIndex: 1, Href: "ch2.xhtml", Text: "本章开头已经读过的背景。当前页可见的文字在这里。" + laterInChapter + "这是本章后文。"},
+		{SpineIndex: 2, Href: "ch3.xhtml", Text: "第三章 " + laterChapter + " 结局。"},
+	}); err != nil {
+		t.Fatalf("insertChapters: %v", err)
+	}
+
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"解释\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	if err := setSetting(settingEngine, engineOpenAI); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingOpenAIBase, srv.URL+"/v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingOpenAIModel, "leak-model"); err != nil {
+		t.Fatal(err)
+	}
+	prevKey := openAICompatKeyReader
+	openAICompatKeyReader = func() *string { return nil }
+	defer func() { openAICompatKeyReader = prevKey }()
+
+	reply, err := (Ai{}).Ask(context.Background(), SelectionAskInput{
+		BookID:            "book-leak",
+		BookTitle:         "防剧透测试",
+		Mode:              "explain",
+		Selection:         "当前页可见的文字",
+		VisibleText:       "当前页可见的文字在这里。",
+		CurrentSpineIndex: 1,
+		AllowFuture:       false,
+		TurnID:            "turn-leak",
+		SessionKey:        "leak-session",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reply.OK {
+		t.Fatalf("ask failed before the probe could read the payload: %+v", reply)
+	}
+	payload := string(body)
+	if payload == "" {
+		t.Fatal("provider sent no request body")
+	}
+	if strings.Contains(payload, laterInChapter) {
+		t.Fatalf("request payload leaked text after the page: %s", payload)
+	}
+	if strings.Contains(payload, laterChapter) {
+		t.Fatalf("request payload leaked a later chapter: %s", payload)
+	}
+	if !strings.Contains(payload, "本章开头已经读过的背景") {
+		t.Fatalf("request payload dropped text before the page: %s", payload)
+	}
+	if !strings.Contains(payload, "当前页可见的文字") {
+		t.Fatalf("request payload dropped the visible page: %s", payload)
+	}
+	if !strings.Contains(payload, "不得透露") {
+		t.Fatalf("request payload missing the spoiler instruction: %s", payload)
+	}
+}
+
+func TestBuiltinEngineDoesNotCallOpenAI(t *testing.T) {
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	if err := setSetting(settingEngine, "builtin"); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	if err := setSetting(settingBaseURL, srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	reply := streamHTTP(context.Background(), "", "turn-builtin", "sys", "hi", "low", 100, false)
+	if called {
+		t.Fatal("builtin engine without an API key must not call the network")
+	}
+	if reply.OK || !strings.Contains(reply.Message, "API Key") {
+		t.Fatalf("expected the Anthropic missing-key reply, got %+v", reply)
 	}
 }

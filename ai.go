@@ -23,15 +23,19 @@ import (
 // API Key 只放在 macOS 钥匙串里（mygo Secrets），绝不写进数据库或仓库。
 const (
 	keyName             = "anthropic-api-key"
+	openAICompatKey     = "openai-compat-key"
 	settingModel        = "ai.model"
 	settingBaseURL      = "ai.baseUrl"
 	settingEngine       = "ai.engine"
 	settingAgentCommand = "ai.agentCommand"
 	settingAgentCwd     = "ai.agentCwd"
+	settingOpenAIModel  = "ai.openai.model"
+	settingOpenAIBase   = "ai.openai.baseUrl"
 	defaultModel        = "claude-opus-5-5"
 	defaultBaseURL      = "https://api.anthropic.com"
 	defaultEngine       = "acp"
 	defaultAgentCommand = "pi"
+	engineOpenAI        = "openai"
 	apiVersion          = "2023-06-01"
 )
 
@@ -41,13 +45,20 @@ const (
 	snippetRadius   = 220
 	maxSnippetBytes = 2400
 	maxVisibleBytes = 3000
+	// maxGuardedBytes 封住「本章开头到当前页末尾」。超长时只留靠近当前页的尾部，
+	// 仍然不会带上这一页之后的文字。
+	maxGuardedBytes = 8000
 )
+
+// spoilerGuardInstruction 是每条阅读类系统提示里的固定段。
+// 它降低模型用先验知识剧透的概率，但不能挡住模型记得的名著情节。
+const spoilerGuardInstruction = `读者只读到了【已读范围】里的文字。不得透露、暗示或推测此范围之外的情节、人物结局和后文；如果问题需要后文才能回答，回答「这要读到后面才知道」，不要给线索。你对这本书的先验知识同样适用这条规则。`
 
 // Ai 是服务类型。
 type Ai struct{}
 
-func readKey() *string {
-	raw, err := mygo.Secrets.Get(keyName)
+func readSecret(name string) *string {
+	raw, err := mygo.Secrets.Get(name)
 	if err != nil {
 		return nil
 	}
@@ -56,6 +67,16 @@ func readKey() *string {
 		return nil
 	}
 	return &trimmed
+}
+
+func readKey() *string {
+	return readSecret(keyName)
+}
+
+// openAICompatKeyReader 测试可以换成不碰钥匙串的实现。空 Key 是合法的：
+// 本地 Ollama / LM Studio 不需要 Authorization。
+var openAICompatKeyReader = func() *string {
+	return readSecret(openAICompatKey)
 }
 
 func readSetting(key, fallback string) string {
@@ -80,13 +101,16 @@ func missingKeyReply() ChatReply {
 func (Ai) Status(ctx context.Context) (AiStatus, error) {
 	running := acpRunningName()
 	status := AiStatus{
-		HasKey:       readKey() != nil,
-		Model:        readSetting(settingModel, defaultModel),
-		BaseURL:      readSetting(settingBaseURL, defaultBaseURL),
-		Engine:       readSetting(settingEngine, defaultEngine),
-		AgentCommand: readSetting(settingAgentCommand, defaultAgentCommand),
-		AgentRunning: running != "",
-		AgentName:    running,
+		HasKey:        readKey() != nil,
+		Model:         readSetting(settingModel, defaultModel),
+		BaseURL:       readSetting(settingBaseURL, defaultBaseURL),
+		Engine:        readSetting(settingEngine, defaultEngine),
+		AgentCommand:  readSetting(settingAgentCommand, defaultAgentCommand),
+		AgentRunning:  running != "",
+		AgentName:     running,
+		OpenAIModel:   readSetting(settingOpenAIModel, ""),
+		OpenAIBaseURL: readSetting(settingOpenAIBase, ""),
+		HasOpenAIKey:  openAICompatKeyReader() != nil,
 	}
 	return status, nil
 }
@@ -133,9 +157,47 @@ func (Ai) SetConfig(ctx context.Context, model, baseURL, engine, agentCommand st
 		return err
 	}
 	if agentCommand == "" {
-		return deleteSetting(settingAgentCommand)
+		if err := deleteSetting(settingAgentCommand); err != nil {
+			return err
+		}
+	} else if err := setSetting(settingAgentCommand, agentCommand); err != nil {
+		return err
 	}
-	return setSetting(settingAgentCommand, agentCommand)
+	return nil
+}
+
+// SetOpenAIConfig 保存 OpenAI 兼容通道的模型和 /v1 根地址，不改 Anthropic 的配置。
+func (Ai) SetOpenAIConfig(ctx context.Context, model, baseURL string) error {
+	model = strings.TrimSpace(model)
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if model == "" {
+		if err := deleteSetting(settingOpenAIModel); err != nil {
+			return err
+		}
+	} else if err := setSetting(settingOpenAIModel, model); err != nil {
+		return err
+	}
+	if base == "" {
+		return deleteSetting(settingOpenAIBase)
+	}
+	return setSetting(settingOpenAIBase, base)
+}
+
+// SetOpenAIKey 把 OpenAI 兼容通道的 Key 放进钥匙串。空字符串表示删除。
+// 本地 Ollama / LM Studio 可以不调用它。
+func (Ai) SetOpenAIKey(ctx context.Context, key string) error {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" {
+		_ = mygo.Secrets.Delete(openAICompatKey)
+		return nil
+	}
+	return mygo.Secrets.Set(openAICompatKey, []byte(trimmed))
+}
+
+// ClearOpenAIKey 从钥匙串删掉 OpenAI 兼容通道的 Key。
+func (Ai) ClearOpenAIKey(ctx context.Context) error {
+	_ = mygo.Secrets.Delete(openAICompatKey)
+	return nil
 }
 
 func agentConfig() acpConfig {
@@ -241,8 +303,69 @@ func findNormalized(haystack, needle string) (int, int, bool) {
 	return rawStart, rawEnd, true
 }
 
-// buildContext 只拼「已读范围」：当前可见页，加上之前章节里提到这个人物的片段。
-// allowFuture 关闭时，绝不读取当前 spine 之后的任何章节。
+// capToPageEnd 取 chapter[:end]，超长时只留尾部。end 之后的文字不会进入结果。
+func capToPageEnd(chapter string, end, limit int) string {
+	if end < 0 {
+		end = 0
+	}
+	if end > len(chapter) {
+		end = len(chapter)
+	}
+	end = ceilCharBoundary(chapter, end)
+	prefix := chapter[:end]
+	if limit > 0 && len(prefix) > limit {
+		start := floorCharBoundary(prefix, len(prefix)-limit)
+		// 对齐到字符边界时可能多出几个字节，再往前丢掉完整字符，直到不超过上限。
+		for start < len(prefix) && len(prefix)-start > limit {
+			_, size := utf8.DecodeRuneInString(prefix[start:])
+			if size <= 0 {
+				break
+			}
+			start += size
+		}
+		prefix = prefix[start:]
+	}
+	return strings.TrimSpace(prefix)
+}
+
+// readThroughPage 取当前 spine 从开头到可见页末尾的文字。
+// 定位失败时返回 false：调用方只能发送客户端已经看见的那一页，不能改发整章。
+func readThroughPage(chapter, visible string, limit int) (string, bool) {
+	visible = strings.TrimSpace(visible)
+	if strings.TrimSpace(chapter) == "" || visible == "" {
+		return "", false
+	}
+	if _, end, ok := findNormalized(chapter, visible); ok {
+		text := capToPageEnd(chapter, end, limit)
+		return text, text != ""
+	}
+	head := strings.TrimSpace(firstRunes(visible, 40))
+	if head == "" {
+		return "", false
+	}
+	start, headEnd, ok := findNormalized(chapter, head)
+	if !ok {
+		return "", false
+	}
+	tail := strings.TrimSpace(lastRunes(visible, 40))
+	// 只在页首匹配之后的一小段里找页尾，结束位置停在页尾本身，不把窗口里剩下的后文带上。
+	if tail != "" && tail != head {
+		windowEnd := start + len(visible) + len(tail) + 64
+		if windowEnd > len(chapter) {
+			windowEnd = len(chapter)
+		}
+		windowEnd = ceilCharBoundary(chapter, windowEnd)
+		if _, relEnd, found := findNormalized(chapter[start:windowEnd], tail); found {
+			text := capToPageEnd(chapter, start+relEnd, limit)
+			return text, text != ""
+		}
+	}
+	text := capToPageEnd(chapter, headEnd, limit)
+	return text, text != ""
+}
+
+// buildContext 只拼「已读范围」：当前章从开头到这一页末尾，加上之前章节里的相关片段。
+// allowFuture 关闭时，不读取当前页之后的文字，也不读取当前 spine 之后的章节。
 func buildContext(input ChatInput) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "书名：《%s》\n", input.BookTitle)
@@ -299,6 +422,17 @@ func buildContext(input ChatInput) string {
 		}
 	}
 
+	// 默认停在当前页末尾。找不到这一页在章节里的位置时，不改发整章，只靠下面的可见页。
+	if !input.AllowFuture {
+		if row, ok, err := chapterAt(input.BookID, input.CurrentSpineIndex); err == nil && ok {
+			if prefix, found := readThroughPage(row.Text, input.VisibleText, maxGuardedBytes); found {
+				out.WriteString("\n【本章已读到这里】\n")
+				out.WriteString(prefix)
+				out.WriteString("\n")
+			}
+		}
+	}
+
 	visible := strings.TrimSpace(input.VisibleText)
 	if visible != "" {
 		cut := ceilCharBoundary(visible, min(len(visible), maxVisibleBytes))
@@ -324,7 +458,11 @@ func characterSystemPrompt(input ChatInput) string {
 			fmt.Fprintf(&out, "\n\n读者为这个人物写下的设定：%s", d)
 		}
 	}
-	return out.String()
+	return withSpoilerGuard(out.String())
+}
+
+func withSpoilerGuard(prompt string) string {
+	return strings.TrimSpace(prompt) + "\n\n" + spoilerGuardInstruction
 }
 
 type anthropicMessage struct {
@@ -628,18 +766,7 @@ func (Ai) Chat(ctx context.Context, input ChatInput) (ChatReply, error) {
 		return acpPrompt(ctx, config, sessionKey, input.TurnID, system, user), nil
 	}
 
-	key := readKey()
-	if key == nil {
-		return missingKeyReply(), nil
-	}
-	model := readSetting(settingModel, defaultModel)
-	baseURL := readSetting(settingBaseURL, defaultBaseURL)
-	messages := append(builtinSession(sessionKey), anthropicMessage{Role: "user", Content: user})
-	reply := postMessagesStream(ctx, mygo.CallerWindow(ctx), input.TurnID, baseURL, *key, model, system, "low", messages, 4000)
-	if reply.OK {
-		builtinRemember(sessionKey, user, reply.Text)
-	}
-	return reply, nil
+	return streamHTTP(ctx, sessionKey, input.TurnID, system, user, "low", 4000, true), nil
 }
 
 const wordLookupSystem = `你是一位英语词典助手。用户会给你一个英文单词或短语，以及它所在的句子。
@@ -652,7 +779,12 @@ const wordLookupSystem = `你是一位英语词典助手。用户会给你一个
 // selectionSystemPrompt 按动作给划选文字配不同的角色。
 // 三种动作都只依据给出的书页内容，不替读者写卡片，也不主动扩展成全书总结。
 // detailed 是「再详细讲讲」：不再限二百字，把关键的地方展开。
+// 每条提示都带同一段防剧透指令。
 func selectionSystemPrompt(mode, bookTitle string, detailed bool) string {
+	return withSpoilerGuard(selectionPromptBody(mode, bookTitle, detailed))
+}
+
+func selectionPromptBody(mode, bookTitle string, detailed bool) string {
 	switch mode {
 	case "explain":
 		if detailed {
@@ -689,8 +821,8 @@ func selectionSystemPrompt(mode, bookTitle string, detailed bool) string {
 	}
 }
 
-// buildSelectionContext 只拼「已读范围」：选中的文字、当前可见页，
-// 以及（仅在允许后续章节时）其他章节里提到这段文字的片段。
+// buildSelectionContext 只拼「已读范围」：选中的文字、本章开头到当前页末尾，
+// 以及之前章节里提到这段文字的片段。允许后续章节时，才检索后面的章节。
 // 关键词多取几个字符：归一化会去掉标点和空白，太短就定位不准了。
 func buildSelectionContext(input SelectionAskInput) string {
 	snippetKey := firstRunes(input.Selection, 24)
@@ -727,6 +859,27 @@ func firstRunes(text string, n int) string {
 	return text
 }
 
+func lastRunes(text string, n int) string {
+	if n <= 0 || text == "" {
+		return ""
+	}
+	count := utf8.RuneCountInString(text)
+	if count <= n {
+		return text
+	}
+	skip := count - n
+	i := 0
+	for skip > 0 {
+		_, size := utf8.DecodeRuneInString(text[i:])
+		if size <= 0 {
+			break
+		}
+		i += size
+		skip--
+	}
+	return text[i:]
+}
+
 func (Ai) LookupWord(ctx context.Context, input WordLookupInput) (ChatReply, error) {
 	word := strings.TrimSpace(input.Word)
 	if word == "" {
@@ -752,17 +905,31 @@ func (Ai) LookupWord(ctx context.Context, input WordLookupInput) (ChatReply, err
 		return acpPrompt(ctx, config, "word-lookup", input.TurnID, wordLookupSystem, user), nil
 	}
 
-	key := readKey()
-	if key == nil {
-		return missingKeyReply(), nil
+	return streamHTTP(ctx, "", input.TurnID, wordLookupSystem, user, "low", 2000, false), nil
+}
+
+// selectionUserMessage 是 Ask 真正发给模型的系统提示和用户消息。
+// 泄密探针断言的就是这份文字，不能在 Ask 里再拼后文。
+func selectionUserMessage(input SelectionAskInput) (system, user string) {
+	mode := strings.TrimSpace(input.Mode)
+	if mode != "explain" && mode != "translate" {
+		mode = "ask"
 	}
-	model := readSetting(settingModel, defaultModel)
-	baseURL := readSetting(settingBaseURL, defaultBaseURL)
-	return postMessagesStream(ctx, mygo.CallerWindow(ctx), input.TurnID, baseURL, *key, model, wordLookupSystem, "low", []anthropicMessage{{Role: "user", Content: user}}, 2000), nil
+	system = selectionSystemPrompt(mode, input.BookTitle, input.Detailed)
+	user = buildSelectionContext(input)
+	switch mode {
+	case "explain":
+		user += "\n\n请解释这段文字。"
+	case "translate":
+		user += "\n\n请翻译这段文字。"
+	default:
+		user += "\n\n读者问：" + strings.TrimSpace(input.Question)
+	}
+	return system, user
 }
 
 // Ask 处理划选文字后的「问 AI / 解释 / 翻译」。
-// 发送范围沿用人物对话的约束：只带当前可见页和已读范围内的片段。
+// 默认只带本章开头到当前页末尾、选中的文字，以及之前章节里的相关片段。
 func (Ai) Ask(ctx context.Context, input SelectionAskInput) (ChatReply, error) {
 	selection := strings.TrimSpace(input.Selection)
 	if selection == "" {
@@ -776,18 +943,9 @@ func (Ai) Ask(ctx context.Context, input SelectionAskInput) (ChatReply, error) {
 	if mode == "ask" && question == "" {
 		return ChatReply{OK: false, Message: "先写点什么再问吧。"}, nil
 	}
-
-	contextText := buildSelectionContext(input)
-	system := selectionSystemPrompt(mode, input.BookTitle, input.Detailed)
-	user := contextText
-	switch mode {
-	case "explain":
-		user += "\n\n请解释这段文字。"
-	case "translate":
-		user += "\n\n请翻译这段文字。"
-	default:
-		user += "\n\n读者问：" + question
-	}
+	input.Mode = mode
+	input.Question = question
+	system, user := selectionUserMessage(input)
 
 	sessionKey := input.SessionKey
 	if sessionKey == "" {
@@ -803,22 +961,11 @@ func (Ai) Ask(ctx context.Context, input SelectionAskInput) (ChatReply, error) {
 		return acpPrompt(ctx, config, sessionKey, input.TurnID, system, user), nil
 	}
 
-	key := readKey()
-	if key == nil {
-		return missingKeyReply(), nil
-	}
-	model := readSetting(settingModel, defaultModel)
-	baseURL := readSetting(settingBaseURL, defaultBaseURL)
 	effort := "low"
 	maxTokens := int64(4000)
 	if input.Detailed {
 		effort = "medium"
 		maxTokens = 8000
 	}
-	messages := append(builtinSession(sessionKey), anthropicMessage{Role: "user", Content: user})
-	reply := postMessagesStream(ctx, mygo.CallerWindow(ctx), input.TurnID, baseURL, *key, model, system, effort, messages, maxTokens)
-	if reply.OK {
-		builtinRemember(sessionKey, user, reply.Text)
-	}
-	return reply, nil
+	return streamHTTP(ctx, sessionKey, input.TurnID, system, user, effort, maxTokens, true), nil
 }

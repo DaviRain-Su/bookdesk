@@ -26,6 +26,7 @@ import type { Tool } from "./Toolbar";
 import { Board, Characters, Notes, type ImportedNote } from "../mygo";
 import type { BookLocation } from "../types";
 import { serializeEdges, serializeNodes, type BoardMeta } from "../lib/board";
+import { asAiCardMode, planAiCardLink } from "../lib/aiCard";
 import { REVEAL_EVENT, type RevealTarget } from "../lib/reveal";
 import { createAutosave, flushOnLeave } from "../lib/autosave";
 import { isBoardDeleted } from "../lib/boardLifecycle";
@@ -452,6 +453,121 @@ function BoardCanvas({
     window.addEventListener("bookdesk:add-quote-card", handler);
     return () => window.removeEventListener("bookdesk:add-quote-card", handler);
   }, [persistNode, screenToFlowPosition, setNodes]);
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent).detail as
+        | {
+            bookId?: string;
+            mode?: string;
+            quote?: string;
+            answer?: string;
+            source?: string;
+            location?: BookLocation | null;
+          }
+        | undefined;
+      const quote = detail?.quote?.trim() ?? "";
+      const answer = detail?.answer?.trim() ?? "";
+      if (!quote || !answer) return;
+      const bookId = detail?.bookId ?? "";
+      const mode = asAiCardMode(detail?.mode);
+      const location = detail?.location ?? null;
+      const plan = planAiCardLink({
+        nodes: nodesRef.current.map((node) => ({
+          id: node.id,
+          type: node.type,
+          data: node.data as {
+            quote?: string;
+            sourceBookId?: string | null;
+            quoteLocation?: { bookId?: string; cfi?: string | null } | null;
+            kind?: string;
+          },
+        })),
+        bookId,
+        quote,
+        cfi: location?.cfi ?? null,
+        mode,
+        excerptId: `text-${crypto.randomUUID()}`,
+        aiId: `text-${crypto.randomUUID()}`,
+      });
+      const bookNode = nodesRef.current.find(
+        (node) => node.type === "book" && (node.data as { bookId?: string }).bookId === bookId,
+      );
+      let base: { x: number; y: number };
+      if (!plan.createExcerpt) {
+        const excerpt = nodesRef.current.find((node) => node.id === plan.excerptId);
+        base = excerpt
+          ? { x: excerpt.position.x + 360, y: excerpt.position.y }
+          : { x: (bookNode?.position.x ?? 0) + 700, y: (bookNode?.position.y ?? 0) + 60 };
+      } else if (bookNode) {
+        base = { x: bookNode.position.x + 700, y: bookNode.position.y + 60 };
+      } else {
+        const center = screenToFlowPosition({
+          x: window.innerWidth / 2,
+          y: window.innerHeight / 2,
+        });
+        base = { x: center.x - 160, y: center.y - 120 };
+      }
+      const created: Node[] = [];
+      if (plan.createExcerpt) {
+        const position = findFreePosition(nodesRef.current, base, { width: 320, height: 240 });
+        created.push({
+          id: plan.excerptId,
+          type: "text",
+          position,
+          data: {
+            title: "",
+            body: "",
+            quote,
+            source: detail?.source ?? "",
+            sourceBookId: bookId || null,
+            quoteLocation: location,
+            kind: "excerpt",
+          },
+          style: { width: 320 },
+        });
+        base = { x: position.x + 360, y: position.y };
+      }
+      const aiPosition = findFreePosition([...nodesRef.current, ...created], base, {
+        width: 320,
+        height: 240,
+      });
+      const aiNode: Node = {
+        id: plan.aiId,
+        type: "text",
+        position: aiPosition,
+        data: {
+          title: plan.title,
+          body: answer,
+          quote,
+          source: detail?.source ?? "",
+          sourceBookId: bookId || null,
+          quoteLocation: location,
+          kind: "ai",
+        },
+        style: { width: 320 },
+      };
+      created.push(aiNode);
+      setNodes((nds) => [...nds, ...created]);
+      setEdges((eds) =>
+        addEdge(
+          {
+            id: `e-${crypto.randomUUID()}`,
+            source: plan.excerptId,
+            target: plan.aiId,
+            style: { stroke: "#b8b3a6", strokeWidth: 1.5 },
+          },
+          eds,
+        ),
+      );
+      for (const node of created) persistNode(node);
+      window.dispatchEvent(
+        new CustomEvent("bookdesk:quote-card-added", { detail: { bookId: bookId || null } }),
+      );
+    };
+    window.addEventListener("bookdesk:add-ai-card", handler);
+    return () => window.removeEventListener("bookdesk:add-ai-card", handler);
+  }, [persistNode, screenToFlowPosition, setEdges, setNodes]);
 
   // 导入笔记：一次落一整批卡片，按三列排开，和画布上已有的同一段划线去重。
   useEffect(() => {

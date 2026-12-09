@@ -143,13 +143,16 @@ type SaveCharacterInput struct {
 }
 
 type AiStatus struct {
-	HasKey       bool   `json:"hasKey"`
-	Model        string `json:"model"`
-	BaseURL      string `json:"baseUrl"`
-	Engine       string `json:"engine"`
-	AgentCommand string `json:"agentCommand"`
-	AgentRunning bool   `json:"agentRunning"`
-	AgentName    string `json:"agentName"`
+	HasKey        bool   `json:"hasKey"`
+	Model         string `json:"model"`
+	BaseURL       string `json:"baseUrl"`
+	Engine        string `json:"engine"`
+	AgentCommand  string `json:"agentCommand"`
+	AgentRunning  bool   `json:"agentRunning"`
+	AgentName     string `json:"agentName"`
+	OpenAIModel   string `json:"openAIModel"`
+	OpenAIBaseURL string `json:"openAIBaseURL"`
+	HasOpenAIKey  bool   `json:"hasOpenAIKey"`
 }
 
 // AcpUpdate 是外部 Agent 的流式输出，按 turnId 对应到前端那一次提问。

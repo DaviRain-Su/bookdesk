@@ -1,0 +1,125 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestOpenAICompatParsesSSEWithoutKey(t *testing.T) {
+	var auth string
+	var got openAIChatRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("authorization")
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Errorf("body: %v", err)
+		}
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"你\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	reply := (openaiCompatProvider{}).Stream(context.Background(), nil, "turn-oai", ChatRequest{
+		BaseURL:   srv.URL + "/v1",
+		Model:     "llama3.2",
+		System:    "sys",
+		Messages:  []anthropicMessage{{Role: "user", Content: "hi"}},
+		MaxTokens: 100,
+	})
+	if !reply.OK || reply.Text != "你好" {
+		t.Fatalf("stream reply wrong: %+v", reply)
+	}
+	if auth != "" {
+		t.Fatalf("empty key should omit Authorization, got %q", auth)
+	}
+	if !got.Stream || got.Model != "llama3.2" || got.MaxTokens != 100 {
+		t.Fatalf("request fields: %+v", got)
+	}
+	if len(got.Messages) != 2 || got.Messages[0].Role != "system" || got.Messages[1].Role != "user" {
+		t.Fatalf("messages: %+v", got.Messages)
+	}
+}
+
+func TestOpenAICompatSendsBearerAndReportsHTTPError(t *testing.T) {
+	var auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("authorization")
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `{"error":{"message":"bad key","type":"invalid_request_error"}}`)
+	}))
+	defer srv.Close()
+
+	reply := (openaiCompatProvider{}).Stream(context.Background(), nil, "turn-oai-401", ChatRequest{
+		BaseURL:  srv.URL + "/v1",
+		APIKey:   "sk-test",
+		Model:    "local",
+		Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+	})
+	if auth != "Bearer sk-test" {
+		t.Fatalf("authorization = %q", auth)
+	}
+	if reply.OK || !strings.Contains(reply.Message, "bad key") {
+		t.Fatalf("HTTP error should surface its message: %+v", reply)
+	}
+}
+
+func TestOpenAICompatStreamError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"error\":{\"message\":\"overloaded\"}}\n\n")
+	}))
+	defer srv.Close()
+
+	reply := (openaiCompatProvider{}).Stream(context.Background(), nil, "turn-oai-err", ChatRequest{
+		BaseURL:  srv.URL + "/v1",
+		Model:    "local",
+		Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+	})
+	if reply.OK || !strings.Contains(reply.Message, "overloaded") {
+		t.Fatalf("stream error should surface its message: %+v", reply)
+	}
+}
+
+func TestOpenAICompatStopKeepsPartialText(t *testing.T) {
+	first := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"开头\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		close(first)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	type done struct{ reply ChatReply }
+	ch := make(chan done, 1)
+	go func() {
+		ch <- done{(openaiCompatProvider{}).Stream(context.Background(), nil, "turn-oai-stop", ChatRequest{
+			BaseURL:  srv.URL + "/v1",
+			Model:    "local",
+			Messages: []anthropicMessage{{Role: "user", Content: "hi"}},
+		})}
+	}()
+	<-first
+	builtinCancel("turn-oai-stop")
+	reply := (<-ch).reply
+	if reply.OK {
+		if !strings.Contains(reply.Text, "（已停止）") {
+			t.Fatalf("partial text should be marked as stopped: %+v", reply)
+		}
+	} else if reply.Message != "已停止。" {
+		t.Fatalf("cancelled turn should report stopped: %+v", reply)
+	}
+}

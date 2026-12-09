@@ -23,6 +23,7 @@ import { EXPORT_BOOK_EVENT } from "../../lib/share";
 import type { RevealTarget } from "../../lib/reveal";
 import FindPopover from "./FindPopover";
 import ReaderSettingsPanel from "./ReaderSettingsPanel";
+import ExplainPopover from "./ExplainPopover";
 import SelectionMenu from "./SelectionMenu";
 import TocPopover from "./TocPopover";
 import {
@@ -461,6 +462,13 @@ export default function ReaderView({
           ) : null}
           {reader.selection ? (
             <SelectionMenu selection={reader.selection} onAction={reader.runAction} />
+          ) : null}
+          {reader.explain ? (
+            <ExplainPopover
+              session={reader.explain}
+              onClose={reader.closeExplain}
+              onSave={reader.saveExplain}
+            />
           ) : null}
           {reader.hover ? (
             <div

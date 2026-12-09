@@ -942,6 +942,17 @@ func chapterRows(query string, args ...any) ([]ChapterRangeRow, error) {
 	return out, nil
 }
 
+// chapterAt 是当前 spine 项的全文。spine 项不一定等于目录里的一章。
+func chapterAt(bookID string, spineIndex int64) (ChapterRangeRow, bool, error) {
+	rows, err := chapterRows(
+		"SELECT spine_index, href, text FROM book_text WHERE book_id = ? AND spine_index = ? LIMIT 1",
+		bookID, spineIndex)
+	if err != nil || len(rows) == 0 {
+		return ChapterRangeRow{}, false, err
+	}
+	return rows[0], true, nil
+}
+
 // chaptersBefore 是当前阅读位置之前的章节（不含当前章节）。
 func chaptersBefore(bookID string, spineIndex int64) ([]ChapterRangeRow, error) {
 	return chapterRows(

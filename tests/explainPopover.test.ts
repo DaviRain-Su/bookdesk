@@ -1,0 +1,127 @@
+import { expect, test } from "bun:test";
+import { clampExplainPopover, placeSelectionPopover } from "../src/lib/popover";
+import { askScopeHint, formatAskTranscript } from "../src/lib/useAskSession";
+import { aiCardTitle, planAiCardLink, type LinkableNode } from "../src/lib/aiCard";
+
+test("selection popover flips near the bottom and clamps to the host", () => {
+  const low = placeSelectionPopover({
+    hostWidth: 800,
+    hostHeight: 600,
+    rectLeft: 100,
+    rectTop: 560,
+    rectWidth: 40,
+    rectHeight: 20,
+  });
+  expect(low.flip).toBe(true);
+  expect(low.y).toBe(552);
+  // 浮层按 240px 半宽夹紧，选区靠左时中心不会小于半宽。
+  expect(low.x).toBe(240);
+
+  const edge = placeSelectionPopover({
+    hostWidth: 400,
+    hostHeight: 500,
+    rectLeft: 380,
+    rectTop: 40,
+    rectWidth: 20,
+    rectHeight: 16,
+  });
+  expect(edge.flip).toBe(false);
+  expect(edge.x).toBe(240);
+  expect(edge.y).toBe(56);
+});
+
+test("explain popover stays inside a short book card", () => {
+  const below = clampExplainPopover({
+    anchorX: 200,
+    anchorY: 80,
+    preferAbove: false,
+    hostWidth: 640,
+    hostHeight: 520,
+  });
+  expect(below.above).toBe(false);
+  expect(below.left).toBe(200);
+  expect(below.top).toBe(88);
+  expect(below.maxHeight).toBeLessThanOrEqual(420);
+
+  const above = clampExplainPopover({
+    anchorX: 620,
+    anchorY: 480,
+    preferAbove: true,
+    hostWidth: 640,
+    hostHeight: 520,
+  });
+  expect(above.above).toBe(true);
+  expect(above.left).toBeLessThanOrEqual(640 - 170);
+  expect(above.top).toBeGreaterThanOrEqual(8);
+  expect(above.top + above.maxHeight).toBeLessThanOrEqual(480);
+});
+
+test("scope hint tells the truth about famous plots", () => {
+  expect(askScopeHint(false)).toContain("后文不会发给模型");
+  expect(askScopeHint(false)).toContain("名著");
+  expect(askScopeHint(true)).toContain("后面的章节");
+});
+
+test("transcript keeps the question and the answer", () => {
+  expect(
+    formatAskTranscript([
+      { role: "user", text: "解释这段文字" },
+      { role: "assistant", text: "这是在说河。" },
+      { role: "error", text: "忽略" },
+    ]),
+  ).toBe("问：解释这段文字\n\n答：这是在说河。");
+});
+
+test("ai card reuses the excerpt and links a new answer card", () => {
+  const nodes: LinkableNode[] = [
+    {
+      id: "excerpt-1",
+      type: "text",
+      data: {
+        quote: "河  上  有船",
+        sourceBookId: "book-1",
+        quoteLocation: { bookId: "book-1", cfi: "epubcfi(/6/4!/4)" },
+        kind: "excerpt",
+      },
+    },
+    {
+      id: "old-ai",
+      type: "text",
+      data: {
+        quote: "河上有船",
+        sourceBookId: "book-1",
+        quoteLocation: { bookId: "book-1", cfi: "epubcfi(/6/4!/4)" },
+        kind: "ai",
+      },
+    },
+  ];
+  const plan = planAiCardLink({
+    nodes,
+    bookId: "book-1",
+    quote: "河上有船",
+    cfi: "epubcfi(/6/4!/4)",
+    mode: "explain",
+    excerptId: "new-excerpt",
+    aiId: "new-ai",
+  });
+  expect(plan.createExcerpt).toBe(false);
+  expect(plan.excerptId).toBe("excerpt-1");
+  expect(plan.aiId).toBe("new-ai");
+  expect(plan.title).toBe(aiCardTitle("explain"));
+  expect(aiCardTitle("ask")).toBe("问 AI");
+});
+
+test("ai card creates an excerpt when the highlight has no card yet", () => {
+  const plan = planAiCardLink({
+    nodes: [],
+    bookId: "book-1",
+    quote: "河上有船",
+    cfi: "epubcfi(/6/4)",
+    mode: "ask",
+    excerptId: "new-excerpt",
+    aiId: "new-ai",
+  });
+  expect(plan.createExcerpt).toBe(true);
+  expect(plan.excerptId).toBe("new-excerpt");
+  expect(plan.aiId).toBe("new-ai");
+});

@@ -269,11 +269,11 @@ export default function ChatPanel({ target, onClose }: Props) {
             />
             <span>允许后续章节</span>
           </label>
-          <p className="chat-scope-hint">
-            {allowFuture
-              ? "已允许：模型可以参考这本书里你还没读到的内容。"
-              : "默认关闭：只发送你当前这一页和之前章节里的相关片段。"}
-          </p>
+              <p className="chat-scope-hint">
+                {allowFuture
+                  ? "已允许：后面的章节也可能发给模型。"
+                  : "后文不会发给模型。这只保证没把后面的文字发出去，挡不住模型记得的名著情节。"}
+              </p>
         </div>
 
         <div className="chat-messages" ref={listRef}>

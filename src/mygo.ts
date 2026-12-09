@@ -34,6 +34,9 @@ export interface AiStatus {
   agentCommand: string;
   agentRunning: boolean;
   agentName: string;
+  openAIModel: string;
+  openAIBaseURL: string;
+  hasOpenAIKey: boolean;
 }
 
 /** BoardData 是一块画布的完整状态；画布服务叫 Board，两个名字不能撞。 */
@@ -560,6 +563,10 @@ export const Ai = {
   clearKey(): Promise<void> {
     return call("Ai.ClearKey");
   },
+  /** ClearOpenAIKey 从钥匙串删掉 OpenAI 兼容通道的 Key。 */
+  clearOpenAIKey(): Promise<void> {
+    return call("Ai.ClearOpenAIKey");
+  },
   /** DetectAgents 是设置页的 Agent 列表：检测本机装了哪些已知 ACP Agent。 */
   detectAgents(): Promise<AgentCandidate[]> {
     return call("Ai.DetectAgents");
@@ -579,6 +586,14 @@ export const Ai = {
   },
   setKey(key: string): Promise<void> {
     return call("Ai.SetKey", key);
+  },
+  /** SetOpenAIConfig 保存 OpenAI 兼容通道的模型和 /v1 根地址，不改 Anthropic 的配置。 */
+  setOpenAIConfig(model: string, baseURL: string): Promise<void> {
+    return call("Ai.SetOpenAIConfig", model, baseURL);
+  },
+  /** SetOpenAIKey 把 OpenAI 兼容通道的 Key 放进钥匙串。空字符串表示删除。本地 Ollama / LM Studio 可以不调用它。 */
+  setOpenAIKey(key: string): Promise<void> {
+    return call("Ai.SetOpenAIKey", key);
   },
   status(): Promise<AiStatus> {
     return call("Ai.Status");
