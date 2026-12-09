@@ -1,6 +1,17 @@
 import { expect, test } from "bun:test";
 import { clampExplainPopover, placeSelectionPopover } from "../src/lib/popover";
-import { askScopeHint, formatAskTranscript } from "../src/lib/useAskSession";
+import {
+  adoptAskTurn,
+  appendAskTurn,
+  askScopeHint,
+  beginAskTurn,
+  finishAskTurn,
+  formatAskTranscript,
+  readAskTurn,
+  releaseAskTurn,
+  retainAskTurn,
+  requestKeyFor,
+} from "../src/lib/useAskSession";
 import { aiCardTitle, planAiCardLink, type LinkableNode } from "../src/lib/aiCard";
 
 test("selection popover flips near the bottom and clamps to the host", () => {
@@ -124,4 +135,38 @@ test("ai card creates an excerpt when the highlight has no card yet", () => {
   expect(plan.createExcerpt).toBe(true);
   expect(plan.excerptId).toBe("new-excerpt");
   expect(plan.aiId).toBe("new-ai");
+});
+
+test("expand keeps the partial answer for the sidebar to adopt", () => {
+  const request = {
+    bookId: "book-handoff",
+    bookTitle: "书",
+    mode: "explain" as const,
+    selection: "一句",
+  };
+  const key = requestKeyFor(request);
+  beginAskTurn(key, "turn-handoff", true);
+  expect(appendAskTurn("turn-handoff", "text", "半截")).toBe(true);
+  retainAskTurn(request);
+  expect(releaseAskTurn(key, "turn-handoff")).toBe("keep");
+  expect(readAskTurn(key)?.text).toBe("半截");
+  expect(readAskTurn(key)?.allowFuture).toBe(true);
+
+  const adopted = adoptAskTurn(key);
+  expect(adopted?.text).toBe("半截");
+  expect(adopted?.retain).toBe(false);
+  expect(appendAskTurn("turn-handoff", "text", "回答")).toBe(true);
+  expect(readAskTurn(key)?.text).toBe("半截回答");
+  expect(finishAskTurn(key, "turn-handoff")).toBe(true);
+  expect(readAskTurn(key)).toBeNull();
+  expect(finishAskTurn(key, "turn-handoff")).toBe(false);
+});
+
+test("closing the popover drops an in-flight turn instead of handing it off", () => {
+  const key = "ask:close:handoff";
+  beginAskTurn(key, "turn-close");
+  expect(appendAskTurn("turn-close", "text", "不会留下")).toBe(true);
+  expect(releaseAskTurn(key, "turn-close")).toBe("cancel");
+  expect(readAskTurn(key)).toBeNull();
+  expect(finishAskTurn(key, "turn-close")).toBe(false);
 });

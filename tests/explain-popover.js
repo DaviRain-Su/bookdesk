@@ -6,6 +6,8 @@ import "../src/styles.css";
 
 const listeners = new Map();
 const cancelled = new Set();
+let releaseSlow = () => {};
+let slowTurn = "";
 
 window.mygo = {
   on(name, listener) {
@@ -25,6 +27,23 @@ window.mygo = {
     }
     if (method === "Ai.Ask") {
       const input = args[0];
+      if (String(input.question).includes("慢")) {
+        slowTurn = input.turnId;
+        const emitSlow = (chunk) => {
+          for (const listener of listeners.get("acp:update") ?? []) {
+            listener({ turnId: input.turnId, kind: "text", text: chunk });
+          }
+        };
+        emitSlow("半");
+        await new Promise((resolve) => {
+          releaseSlow = resolve;
+        });
+        if (cancelled.has(input.turnId)) {
+          return { ok: false, text: "", message: "已停止。" };
+        }
+        emitSlow("截回答");
+        return { ok: true, text: "半截回答", message: "" };
+      }
       const text = String(input.question).includes("追问") ? "补充说明。" : "这是在说河。";
       const emit = (chunk) => {
         for (const listener of listeners.get("acp:update") ?? []) {
@@ -44,6 +63,7 @@ window.mygo = {
 };
 
 const { default: ExplainPopover } = await import("../src/components/reader/ExplainPopover.tsx");
+const { default: AskPanel } = await import("../src/components/AskPanel.tsx");
 
 const session = {
   bookId: "book-a",
@@ -71,21 +91,51 @@ window.addEventListener("bookdesk:add-ai-card", (event) => {
 });
 
 function Host() {
+  const [popover, setPopover] = React.useState(true);
+  const [panel, setPanel] = React.useState(null);
+  React.useEffect(() => {
+    const onAsk = (event) => {
+      const detail = event.detail ?? {};
+      setPanel({
+        bookId: detail.bookId,
+        bookTitle: detail.bookTitle,
+        mode: detail.mode,
+        selection: detail.selection,
+      });
+      setPopover(false);
+    };
+    window.addEventListener("bookdesk:ask-selection", onAsk);
+    return () => window.removeEventListener("bookdesk:ask-selection", onAsk);
+  }, []);
   return React.createElement(
-    "div",
-    {
-      className: "explain-host",
-      style: { position: "relative", width: "640px", height: "520px" },
-    },
-    React.createElement(ExplainPopover, {
-      session,
-      onClose() {},
-      async onSave(answer) {
-        window.dispatchEvent(
-          new CustomEvent("bookdesk:add-ai-card", {
-            detail: { answer, quote: session.selection, mode: session.mode },
-          }),
-        );
+    React.Fragment,
+    null,
+    React.createElement(
+      "div",
+      {
+        className: "explain-host",
+        style: { position: "relative", width: "640px", height: "520px" },
+      },
+      popover
+        ? React.createElement(ExplainPopover, {
+            session,
+            onClose() {
+              setPopover(false);
+            },
+            async onSave(answer) {
+              window.dispatchEvent(
+                new CustomEvent("bookdesk:add-ai-card", {
+                  detail: { answer, quote: session.selection, mode: session.mode },
+                }),
+              );
+            },
+          })
+        : null,
+    ),
+    React.createElement(AskPanel, {
+      request: panel,
+      onClose() {
+        setPanel(null);
       },
     }),
   );
@@ -157,6 +207,24 @@ try {
     );
   });
   results.checks.push("save");
+
+  const followInput = document.querySelector(".explain-popover textarea");
+  if (!followInput || !setter) throw new Error("气泡里没有输入框");
+  setter.call(followInput, "慢一点");
+  followInput.dispatchEvent(new Event("input", { bubbles: true }));
+  followInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await waitFor(() => document.body.innerText.includes("半") && !document.body.innerText.includes("半截回答"));
+  const expand = [...document.querySelectorAll("button")].find((button) =>
+    button.textContent?.includes("展开"),
+  );
+  if (!expand) throw new Error("没有展开按钮");
+  expand.click();
+  await waitFor(() => document.querySelector(".ask-drawer.is-open") && document.body.innerText.includes("半"));
+  if (!slowTurn || cancelled.has(slowTurn)) throw new Error("展开把还在进行的回答取消了");
+  results.checks.push("handoff");
+  releaseSlow();
+  await waitFor(() => document.querySelector(".ask-drawer")?.innerText.includes("半截回答"));
+  results.checks.push("handoff-finished");
   results.ok = true;
 } catch (err) {
   results.ok = false;

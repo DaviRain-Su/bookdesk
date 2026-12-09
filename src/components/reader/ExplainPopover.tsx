@@ -5,6 +5,7 @@ import {
   DETAIL_QUESTION,
   formatAskTranscript,
   MODE_LABEL,
+  retainAskTurn,
   useAskSession,
   type AskMode,
   type AskRequest,
@@ -65,6 +66,7 @@ export default function ExplainPopover({ session, onClose, onSave }: Props) {
   const mode: AskMode = session.mode;
 
   const expand = () => {
+    retainAskTurn(request);
     window.dispatchEvent(
       new CustomEvent("bookdesk:ask-selection", {
         detail: {
