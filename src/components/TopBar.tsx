@@ -6,6 +6,7 @@ import {
   Highlighter,
   Library,
   Maximize2,
+  MessageCircle,
   NotebookPen,
   PanelLeft,
   Pencil,
@@ -38,6 +39,7 @@ interface Props {
   onOpenSettings: () => void;
   onOpenReader: () => void;
   canRead: boolean;
+  onOpenChat: () => void;
   onOpenBoards: () => void;
   onSwitchBoard: (id: string) => void;
   onCreateBoard: () => void;
@@ -62,6 +64,7 @@ export default function TopBar({
   onOpenSettings,
   onOpenReader,
   canRead,
+  onOpenChat,
   onOpenBoards,
   onSwitchBoard,
   onCreateBoard,
@@ -127,6 +130,7 @@ export default function TopBar({
     setRenamingId(null);
   };
   const secondaryActions: [string, () => void][] = [
+    ["对话", onOpenChat],
     ["跨书搜索", onOpenSearch], [`摘录 ${highlightCount}`, onOpenExcerpts], ["书架", onOpenLibrary],
     ["导入笔记", onImportNotes], ["添加书籍", onAddBook], ["设置", onOpenSettings],
   ];
@@ -253,6 +257,15 @@ export default function TopBar({
         >
           <Maximize2 size={15} />
           全屏阅读
+        </button>
+        <button
+          className="pill-button"
+          data-topbar-secondary
+          title="对话：和书里的人物、你自己的追问"
+          onClick={onOpenChat}
+        >
+          <MessageCircle size={15} />
+          对话
         </button>
         <button
           className={`pill-button ${searchOpen ? "is-active" : ""}`}

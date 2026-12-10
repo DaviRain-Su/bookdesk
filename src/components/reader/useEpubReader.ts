@@ -12,7 +12,7 @@ import { visibleTextFromReader } from "../../lib/visiblePage";
 import { registerReadingContext } from "../../lib/reading";
 import { convertHan } from "../../lib/han";
 import { REVEAL_EVENT, type RevealTarget } from "../../lib/reveal";
-import { highlightPaintStyles, searchHighlightPaintStyles } from "./highlightColors";
+import { highlightEdgeStyles, highlightPaintStyles, searchHighlightPaintStyles } from "./highlightColors";
 import {
   hrefMatches,
   normalizeHrefPath,
@@ -37,6 +37,15 @@ export interface ReaderSelection {
   y: number;
   flip: boolean;
   existingId?: string;
+}
+
+/** CommentDraft 是正在编辑的一条划线评论；位置沿用划选浮层的坐标。 */
+export interface CommentDraft {
+  highlightId: string;
+  text: string;
+  x: number;
+  y: number;
+  flip: boolean;
 }
 
 export interface ReaderHover {
@@ -82,7 +91,8 @@ export type ReaderAction =
   | "lookup"
   | "ask"
   | "explain"
-  | "translate";
+  | "translate"
+  | "comment";
 
 export interface UseEpubReaderOptions {
   bookId: string;
@@ -131,6 +141,7 @@ export interface EpubReader {
   explain: ExplainSession | null;
   closeExplain: () => void;
   saveExplain: (answer: string) => Promise<boolean>;
+  comment: CommentDraft | null;
   turn: (dir: "prev" | "next") => void;
   jumpTo: (href: string) => void;
   jumpToIndex: (index: number) => void;
@@ -138,6 +149,8 @@ export interface EpubReader {
   runAction: (action: ReaderAction, arg?: string) => void;
   dismissSelection: () => void;
   dismissHover: () => void;
+  saveComment: (highlightId: string, text: string) => void;
+  dismissComment: () => void;
 }
 
 const THEME_STYLE_ID = "epubjs-inserted-css-default";
@@ -358,6 +371,8 @@ export function useEpubReader(
   const highlightTexts = useRef<Map<string, string>>(new Map());
   const highlightCfis = useRef<Map<string, string>>(new Map());
   const highlightColors = useRef<Map<string, string>>(new Map());
+  // 有评论的划线在书页上画虚线角标；只记非空评论。
+  const highlightComments = useRef<Map<string, string>>(new Map());
   const lastSelectionCfi = useRef("");
   const pendingReveal = useRef<RevealTarget | null>(null);
   const pendingSyncCfi = useRef<string | null>(null);
@@ -374,10 +389,13 @@ export function useEpubReader(
     ((next: ReadingSettings, opts?: { relayout?: boolean; force?: boolean }) => void) | null
   >(null);
   // 划线和搜索高亮按当前主题取画法（夜间用暗色填充）；书卡没有主题设置，按浅色算。
-  const highlightPaint = useCallback(
-    (color: string) => highlightPaintStyles(color, settingsRef.current?.theme === "night"),
-    [],
-  );
+  // 带评论的划线再叠一圈虚线角标，所以画法要按 id 取。
+  const paintForHighlight = useCallback((highlightId: string, color: string) => {
+    const dark = settingsRef.current?.theme === "night";
+    const base = highlightPaintStyles(color, dark);
+    if (!highlightComments.current.has(highlightId)) return base;
+    return { ...base, ...highlightEdgeStyles(dark) };
+  }, []);
   const searchPaint = useCallback(
     () => searchHighlightPaintStyles(settingsRef.current?.theme === "night"),
     [],
@@ -385,9 +403,14 @@ export function useEpubReader(
 
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState("");
-  // epub.js 在 WKWebView 上偶发 display 挂起，重试按钮整轮重开一次。
+  // epub.js 在 WKWebView 上偶发 display 挂起：超时自动重开（最多 2 次），
+  // 再失败转错误态由重试按钮整轮重开。计数跨轮保留，打开成功后清零。
   const [openNonce, setOpenNonce] = useState(0);
-  const retry = useCallback(() => setOpenNonce((n) => n + 1), []);
+  const autoRetries = useRef(0);
+  const retry = useCallback(() => {
+    autoRetries.current = 0;
+    setOpenNonce((n) => n + 1);
+  }, []);
   const [toc, setToc] = useState<TocEntry[]>([]);
   const [chapter, setChapter] = useState("");
   const [currentHrefState, setCurrentHrefState] = useState("");
@@ -401,6 +424,7 @@ export function useEpubReader(
     setExplainState(next);
   }, []);
   const saveExplainCardRef = useRef<(answer: string) => Promise<boolean>>(async () => false);
+  const [comment, setComment] = useState<CommentDraft | null>(null);
   const [page, setPage] = useState<ReaderPageState>({
     index: initialSpineIndex.current,
     total: 0,
@@ -460,7 +484,7 @@ export function useEpubReader(
           { id: detail.id },
           undefined,
           "rc-highlight",
-          highlightPaint(detail.color ?? "yellow"),
+          paintForHighlight(detail.id, detail.color ?? "yellow"),
         );
       } catch {
         /* 位置失效的旧划线忽略 */
@@ -495,7 +519,7 @@ export function useEpubReader(
           { id: detail.id },
           undefined,
           "rc-highlight",
-          highlightPaint(detail.color),
+          paintForHighlight(detail.id, detail.color),
         );
       } catch {
         /* 位置失效的旧划线忽略 */
@@ -548,6 +572,7 @@ export function useEpubReader(
     let lastHoverAt = 0;
     let resizeFrame = 0;
     let resizeObserver: ResizeObserver | null = null;
+    let openDeadlineTimer = 0;
     const host = hostRef.current;
     if (!host) return;
     let ready = false;
@@ -573,6 +598,7 @@ export function useEpubReader(
     setSpineChapters([]);
     setSelection(null);
     setHover(null);
+    setComment(null);
     setPage({
       index: initialSpineIndex.current,
       total: 0,
@@ -590,6 +616,7 @@ export function useEpubReader(
     lastSelectionCfi.current = "";
     highlightTexts.current = new Map();
     highlightCfis.current = new Map();
+    highlightComments.current = new Map();
     sectionTitles.current = new Map();
     selectionRangeRef.current = null;
     tempHighlightRef.current = null;
@@ -647,7 +674,7 @@ export function useEpubReader(
         { id: highlightId },
         undefined,
         "rc-highlight",
-        highlightPaint(color),
+        paintForHighlight(highlightId, color),
       );
     };
 
@@ -669,7 +696,7 @@ export function useEpubReader(
             { id },
             undefined,
             "rc-highlight",
-            highlightPaint(highlightColors.current.get(id) ?? "yellow"),
+            paintForHighlight(id, highlightColors.current.get(id) ?? "yellow"),
           );
         } catch {
           /* 位置失效的旧划线忽略 */
@@ -970,6 +997,19 @@ export function useEpubReader(
         });
         renditionRef.current = rendition;
         unpatchPagination = stabilizeRenditionPagination(rendition);
+
+        // 打开进度心跳：章节每渲染一屏都会触发 rendered / relocated。
+        // 超时判定看这个——有动静就不算挂起，继续等；真挂死了才重开。
+        let lastActivity = Date.now();
+        for (const eventName of ["rendered", "relocated", "displayed"]) {
+          try {
+            rendition.on(eventName, () => {
+              lastActivity = Date.now();
+            });
+          } catch {
+            /* epub.js 事件名变动时忽略 */
+          }
+        }
 
         // 栏宽、双页和禅意模式都会改 .reader-page 的宽度；epub.js 只监听窗口
         // resize，所以这里盯住容器，宽度一变就重新分页并留在原来的 CFI。
@@ -1329,16 +1369,27 @@ export function useEpubReader(
           .catch(() => {});
 
         // display() 的 promise 在 WKWebView 上偶发永不 resolve（epub.js 的
-        // iframe load 竞态，书越大越容易触发）。限时兜底：超时按打开失败
-        // 处理，让用户点重试整轮重开。
+        // iframe load 竞态，书越大越容易触发）。超时判定带滚动续期：章节还在
+        // 出 rendered/relocated 就不算挂起，一直等；8 秒没有任何动静才判
+        // 挂死，先自动重开（退避拉长间隔，最多 4 次），再失败才转错误态。
         const displayTarget: string | number | undefined = initialCfi.current
           ? initialCfi.current
           : initialSpineIndex.current > 0
             ? initialSpineIndex.current
             : undefined;
+        const openIdleLimit = 8000;
         const openDeadline = new Promise<never>((_, reject) => {
-          setTimeout(() => reject(new Error("open timeout")), 12000);
+          const tick = () => {
+            if (cancelled) return;
+            if (Date.now() - lastActivity < openIdleLimit) {
+              openDeadlineTimer = window.setTimeout(tick, openIdleLimit);
+              return;
+            }
+            reject(new Error("open timeout"));
+          };
+          openDeadlineTimer = window.setTimeout(tick, openIdleLimit);
         });
+        lastActivity = Date.now();
         const showing =
           displayTarget === undefined
             ? rendition.display()
@@ -1349,6 +1400,22 @@ export function useEpubReader(
           await Promise.race([showing, openDeadline]);
         } catch (displayErr) {
           if (cancelled) return;
+          autoRetries.current += 1;
+          if (
+            displayErr instanceof Error &&
+            displayErr.message === "open timeout" &&
+            autoRetries.current <= 4
+          ) {
+            // 稍等一拍再整轮重开，让 WebView 侧泄掉挂起的加载；每次多等一倍。
+            // cleanup 后 cancelled 为 true，此时不再重开。
+            window.setTimeout(
+              () => {
+                if (!cancelled) setOpenNonce((n) => n + 1);
+              },
+              600 * 2 ** (autoRetries.current - 1),
+            );
+            return;
+          }
           setStatus("error");
           setError(
             displayErr instanceof Error && displayErr.message === "open timeout"
@@ -1357,6 +1424,7 @@ export function useEpubReader(
           );
           return;
         }
+        autoRetries.current = 0;
         if (pendingSyncCfi.current) {
           const cfi = pendingSyncCfi.current;
           pendingSyncCfi.current = null;
@@ -1374,6 +1442,7 @@ export function useEpubReader(
             const cfi = item.location.cfi;
             if (!cfi) continue;
             highlightTexts.current.set(item.id, item.text);
+            if (item.comment) highlightComments.current.set(item.id, item.comment);
             applyHighlight(cfi, item.id, item.color || "yellow");
           }
         } catch {
@@ -1499,7 +1568,7 @@ export function useEpubReader(
                     { id: highlightId },
                     undefined,
                     "rc-highlight",
-                    highlightPaint(color),
+                    paintForHighlight(highlightId, color),
                   );
                 } catch {
                   /* 位置失效的旧划线忽略 */
@@ -1576,6 +1645,8 @@ export function useEpubReader(
               highlightTexts.current.delete(highlightId);
               highlightCfis.current.delete(highlightId);
               highlightColors.current.delete(highlightId);
+              highlightComments.current.delete(highlightId);
+              setComment((cur) => (cur?.highlightId === highlightId ? null : cur));
               window.dispatchEvent(
                 new CustomEvent("bookdesk:highlight-deleted", {
                   detail: { id: highlightId },
@@ -1661,6 +1732,33 @@ export function useEpubReader(
           );
           setSelection(null);
         };
+        // 「评论」：已有划线直接开编辑器；新选区先用默认黄色划线落库拿到
+        // id，再开编辑器。取消评论框时新划线保留，评论留空即可。
+        const onCommentRequest = () => {
+          const current = selectionRef.current;
+          if (!current) return;
+          const text = current.text.trim();
+          if (!text) return;
+          const x = current.x;
+          const y = current.y;
+          const flip = current.flip;
+          if (current.existingId) {
+            setComment({
+              highlightId: current.existingId,
+              text: highlightComments.current.get(current.existingId) ?? "",
+              x,
+              y,
+              flip,
+            });
+            return;
+          }
+          void saveHighlight(current.cfiRange, current.text).then((highlightId) => {
+            clearSelection();
+            setSelection(null);
+            if (!highlightId) return;
+            setComment({ highlightId, text: "", x, y, flip });
+          });
+        };
         actionRef.current = {
           highlight: onHighlightRequest,
           recolor: onRecolorRequest,
@@ -1672,6 +1770,7 @@ export function useEpubReader(
           ask: () => onAskRequest("ask"),
           explain: () => onAskRequest("explain"),
           translate: () => onAskRequest("translate"),
+          comment: onCommentRequest,
         };
       } catch (err) {
         if (cancelled) return;
@@ -1699,6 +1798,7 @@ export function useEpubReader(
       resizeObserver = null;
       if (resizeFrame) window.cancelAnimationFrame(resizeFrame);
       if (hoverTimer) window.clearTimeout(hoverTimer);
+      if (openDeadlineTimer) window.clearTimeout(openDeadlineTimer);
       try {
         renditionRef.current?.destroy();
       } catch {
@@ -1762,6 +1862,48 @@ export function useEpubReader(
     setHover(null);
   }, []);
 
+  // 保存评论：空串视为删除评论；落库后重挂高亮让虚线角标跟着出现或消失。
+  const saveComment = useCallback((highlightId: string, text: string) => {
+    const trimmed = text.trim();
+    void Notes.setHighlightComment(highlightId, trimmed)
+      .then(() => {
+        if (trimmed) highlightComments.current.set(highlightId, trimmed);
+        else highlightComments.current.delete(highlightId);
+        const cfi = highlightCfis.current.get(highlightId);
+        const rendition = renditionRef.current;
+        if (cfi && rendition) {
+          try {
+            rendition.annotations.remove(cfi, "highlight");
+          } catch {
+            /* ignore */
+          }
+          try {
+            rendition.annotations.highlight(
+              cfi,
+              { id: highlightId },
+              undefined,
+              "rc-highlight",
+              paintForHighlight(highlightId, highlightColors.current.get(highlightId) ?? "yellow"),
+            );
+          } catch {
+            /* 位置失效的旧划线忽略 */
+          }
+        }
+        window.dispatchEvent(
+          new CustomEvent("bookdesk:highlight-comment-changed", {
+            detail: { id: highlightId, comment: trimmed || null },
+          }),
+        );
+        highlightsChanged();
+      })
+      .catch(() => {});
+    setComment(null);
+  }, []);
+
+  const dismissComment = useCallback(() => {
+    setComment(null);
+  }, []);
+
   return {
     status,
     error,
@@ -1776,6 +1918,7 @@ export function useEpubReader(
     explain,
     closeExplain: () => setExplain(null),
     saveExplain: (answer: string) => saveExplainCardRef.current(answer),
+    comment,
     turn,
     jumpTo,
     jumpToIndex,
@@ -1783,5 +1926,7 @@ export function useEpubReader(
     runAction,
     dismissSelection,
     dismissHover,
+    saveComment,
+    dismissComment,
   };
 }

@@ -324,7 +324,7 @@ func parseHuffCdic(records [][]byte, huffIdx, huffCnt uint32) (*mobiHuff, error)
 		mincode := be32(huff[int(data2)+(i-1)*8:])
 		maxcode := be32(huff[int(data2)+(i-1)*8+4:])
 		h.mincode[i] = mincode << (32 - i)
-		h.maxcode[i] = (maxcode + 1) << (32 - i) - 1
+		h.maxcode[i] = (maxcode+1)<<(32-i) - 1
 	}
 	for n := uint32(1); n < huffCnt; n++ {
 		cdic := records[huffIdx+n]
@@ -398,7 +398,7 @@ func (h *mobiHuff) decompress(src []byte) ([]byte, error) {
 		code := uint32(buf >> uint(bitcount))
 		t1 := h.table1[code>>24]
 		codeLength := t1 & 0x1f
-		maxcode := ((t1 >> 8) + 1) << (32 - codeLength) - 1
+		maxcode := ((t1>>8)+1)<<(32-codeLength) - 1
 		if t1&0x80 == 0 {
 			for code < h.mincode[codeLength] {
 				codeLength++

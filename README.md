@@ -107,6 +107,17 @@ rm -rf ~/Library/Application\ Support/书桌
 
 这会清空所有书、划线、卡片和画布布局。
 
+## 开发环境排障
+
+**书全部打不开（12 秒超时）**：多半是上一次强杀 dev app 留下的 WebKit XPC 僵尸会话。生产包不走 dev 通道，不会有这个问题。先用 `scripts/dev-reset.sh` 停掉 dev app；重启后还是打不开，就把 WebKit 的 XPC 进程清一遍再重启 dev（会断掉正在用的浏览器标签页，重启浏览器即可恢复）：
+
+```bash
+pkill -f 'WebKit.WebContent|WebKit.GPU|WebKit.Networking'
+bun run dev
+```
+
+**大书全屏打开慢**：打开引擎对「8 秒没有任何渲染动静」才判定挂起并自动重开（间隔递增，最多 4 次），慢书还在动的时候不会误杀。
+
 ## 功能
 
 - 导入 EPUB：顶栏按钮、把 `.epub` 拖进窗口、File 菜单「添加书籍…」（⌘O），或在 Finder 里双击 `.epub`（应用注册了 EPUB 文件关联）。

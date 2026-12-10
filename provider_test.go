@@ -469,7 +469,12 @@ func TestWatchdogResetKeepsTheLocalTimeout(t *testing.T) {
 
 func countFDs(t *testing.T) int {
 	t.Helper()
-	entries, err := os.ReadDir("/proc/self/fd")
+	// Linux 用 /proc/self/fd，macOS 没有 procfs，用 /dev/fd 同样按文件数。
+	dir := "/proc/self/fd"
+	if _, err := os.ReadDir(dir); err != nil {
+		dir = "/dev/fd"
+	}
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

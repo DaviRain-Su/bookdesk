@@ -3,6 +3,7 @@ import {
   Highlighter,
   Languages,
   Lightbulb,
+  MessageSquareQuote,
   Quote,
   Share2,
   Sparkles,
@@ -67,6 +68,10 @@ export default function SelectionMenu({ selection, onAction }: Props) {
       </span>
       {existing ? (
         <>
+          <button onClick={() => onAction("comment")}>
+            <MessageSquareQuote size={13} />
+            评论
+          </button>
           <button onClick={() => onAction("card")}>
             <Quote size={13} />
             生成卡片
@@ -83,6 +88,10 @@ export default function SelectionMenu({ selection, onAction }: Props) {
         </>
       ) : (
         <>
+          <button onClick={() => onAction("comment")}>
+            <MessageSquareQuote size={13} />
+            评论
+          </button>
           <button onClick={() => onAction("card")}>
             <Quote size={13} />
             生成卡片

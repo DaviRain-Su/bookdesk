@@ -390,6 +390,10 @@ func streamHTTP(ctx context.Context, sessionKey, turnID, system, user, memoryUse
 
 	messages := []anthropicMessage{{Role: "user", Content: user}}
 	if sessionKey != "" {
+		// 内存会话为空时先从落库历史回填：app 重启后内置引擎的记忆不丢。
+		if len(builtinSession(sessionKey)) == 0 {
+			builtinRestoreFromDB(sessionKey)
+		}
 		messages = append(builtinSession(sessionKey), messages...)
 	}
 	req.Messages = messages

@@ -22,6 +22,7 @@ import { convertHan } from "../../lib/han";
 import { EXPORT_BOOK_EVENT } from "../../lib/share";
 import type { RevealTarget } from "../../lib/reveal";
 import FindPopover from "./FindPopover";
+import CommentPopover from "./CommentPopover";
 import ReaderSettingsPanel from "./ReaderSettingsPanel";
 import ExplainPopover from "./ExplainPopover";
 import SelectionMenu from "./SelectionMenu";
@@ -468,6 +469,13 @@ export default function ReaderView({
               session={reader.explain}
               onClose={reader.closeExplain}
               onSave={reader.saveExplain}
+            />
+          ) : null}
+          {reader.comment ? (
+            <CommentPopover
+              draft={reader.comment}
+              onSave={reader.saveComment}
+              onDismiss={reader.dismissComment}
             />
           ) : null}
           {reader.hover ? (

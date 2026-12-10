@@ -14,6 +14,8 @@ export interface TextNodeData {
   sourceBookId?: string | null;
   quoteLocation?: BookLocation | null;
   tone?: "default" | "muted" | "other-book";
+  /** 由图解拆出或铺网生成的卡片，用顶部极细色条保持分组视觉关系。 */
+  accentColor?: string;
   [key: string]: unknown;
 }
 
@@ -57,7 +59,8 @@ export function TextCard({ id, data: d, selected, children }: {
 
   return (
     <article
-      className={`card text-card ${d.tone === "muted" ? "is-muted" : ""} ${otherBook ? "is-other-book" : ""} ${selected ? "is-selected" : ""}`}
+      className={`card text-card ${d.tone === "muted" ? "is-muted" : ""} ${otherBook ? "is-other-book" : ""} ${d.accentColor ? "has-accent" : ""} ${selected ? "is-selected" : ""}`}
+      style={d.accentColor ? { borderTopColor: d.accentColor } : undefined}
       onDoubleClick={() => {
         if (!editing) startEdit();
       }}

@@ -1311,3 +1311,42 @@ func plantSession(t *testing.T, agent *acpAgent, scoped string) {
 func sessionStillPlanted(agent *acpAgent, scoped string) bool {
 	return cachedSession(agent, scoped) != "" || len(builtinSession(scoped)) > 0 || storedSessionID(nativePi, scoped) != "" || storedSessionID(nativeCodex, scoped) != ""
 }
+
+func TestDiagramPromptRespectsSpoilerGuard(t *testing.T) {
+	openReadingBook(t, "book-diag", "第一章开头发生了约定。这是当前页的句子。后面藏着不能剧透的终极结局。")
+	if err := insertChapters("book-diag", []ChapterRow{
+		{SpineIndex: 0, Href: "c1.xhtml", Text: "第一章开头发生了约定。这是当前页的句子。后面藏着不能剧透的终极结局。"},
+		{SpineIndex: 1, Href: "c2.xhtml", Text: "第二章的秘密结局绝不能出现在未开启后续章节时。"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	system, user := diagramUserMessage(DiagramInput{
+		Prompt:            "画成因果图",
+		BookID:            "book-diag",
+		BookTitle:         "测试小说",
+		Selection:         "这是当前页的句子",
+		VisibleText:       "这是当前页的句子。",
+		CurrentSpineIndex: 0,
+		AllowFuture:       false,
+	})
+	if !strings.Contains(system, spoilerGuardInstruction) {
+		t.Fatalf("expected spoiler guard in diagram system prompt")
+	}
+	if strings.Contains(user, "终极结局") || strings.Contains(user, "第二章的秘密结局") {
+		t.Fatalf("diagram user message leaked future text: %s", user)
+	}
+	if !strings.Contains(user, "这是当前页的句子") {
+		t.Fatalf("diagram user message missing visible/selection text: %s", user)
+	}
+
+	// 带 CheckFeedback 时应附带修复提示。
+	_, repairUser := diagramUserMessage(DiagramInput{
+		ExistingScript: `{"diagram":1,"steps":[]}`,
+		CheckFeedback:  "错误: step 1: 文本重叠",
+	})
+	if !strings.Contains(repairUser, "静态几何检查发现的问题") || !strings.Contains(repairUser, "文本重叠") {
+		t.Fatalf("expected repair feedback in user message: %s", repairUser)
+	}
+}
+

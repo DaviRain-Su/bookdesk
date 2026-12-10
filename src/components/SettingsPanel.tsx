@@ -231,6 +231,34 @@ export default function SettingsPanel({ open, onClose }: Props) {
     }
   };
 
+  // HTTP 通道（内置 API / OpenAI 兼容）的测连接：先保存当前输入，
+  // 保证测的是刚编辑的内容。外部 Agent 走下面的 testAgent。
+  const testConnection = async () => {
+    setTesting(true);
+    setError("");
+    setNotice("");
+    try {
+      if (engine === "openai") {
+        await Ai.setOpenAIConfig(openAIModel.trim(), openAIBase.trim());
+        const key = openAIKeyInput.trim();
+        if (key) await Ai.setOpenAIKey(key);
+      } else {
+        if (keyInput.trim()) await Ai.setKey(keyInput.trim());
+        await Ai.setConfig(model.trim(), baseUrl.trim(), engine, agentCommand.trim());
+      }
+      const result = await Ai.testConnection();
+      if (result.ok) {
+        setNotice("已连上，模型回复正常。");
+      } else {
+        setError(result.message);
+      }
+    } catch (err) {
+      setError(`检测失败：${errorText(err)}`);
+    } finally {
+      setTesting(false);
+    }
+  };
+
   const stopAgent = async () => {
     setBusy(true);
     try {
@@ -511,6 +539,12 @@ export default function SettingsPanel({ open, onClose }: Props) {
                 />
                 <p className="settings-hint">留空即用官方地址。请求从本机直接发出，不经过任何中转服务。</p>
               </section>
+
+              <section className="settings-section">
+                <button className="text-button" onClick={() => void testConnection()} disabled={testing}>
+                  {testing ? "正在连接…" : "测试连接"}
+                </button>
+              </section>
             </>
           ) : null}
 
@@ -596,6 +630,12 @@ export default function SettingsPanel({ open, onClose }: Props) {
                     从钥匙串删除 Key
                   </button>
                 ) : null}
+              </section>
+
+              <section className="settings-section">
+                <button className="text-button" onClick={() => void testConnection()} disabled={testing}>
+                  {testing ? "正在连接…" : "测试连接"}
+                </button>
               </section>
             </>
           ) : null}

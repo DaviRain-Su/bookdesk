@@ -29,6 +29,8 @@ export interface Highlight {
   text: string;
   color: string;
   createdAt: number;
+  /** 读者给这条划线写的评论；没有评论时为 null。 */
+  comment?: string | null;
 }
 
 export type CardType = "text" | "image" | "character";

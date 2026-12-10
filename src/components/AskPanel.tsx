@@ -1,12 +1,16 @@
-import { Languages, Lightbulb, Send, Sparkles, Square, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Languages, Lightbulb, Loader2, PenTool, Send, Sparkles, Square, X } from "lucide-react";
 import {
   askScopeHint,
   DETAIL_QUESTION,
+  formatAskTranscript,
   MODE_LABEL,
   useAskSession,
   type AskMode,
   type AskRequest,
 } from "../lib/useAskSession";
+import { generateDiagramWithCheck, type DiagramScript } from "../lib/diagram";
+import DiagramPlayer from "./diagram/DiagramPlayer";
 
 export type { AskMode, AskRequest };
 
@@ -40,6 +44,55 @@ export default function AskPanel({ request, onClose }: Props) {
   const mode = request?.mode ?? "ask";
   const Icon = MODE_ICON[mode];
   const streaming = sending && streamText.length > 0;
+  const [drawing, setDrawing] = useState(false);
+  const [drawStatus, setDrawStatus] = useState("");
+  const [drawError, setDrawError] = useState("");
+  const [diagram, setDiagram] = useState<DiagramScript | null>(null);
+
+  useEffect(() => {
+    setDrawing(false);
+    setDrawStatus("");
+    setDrawError("");
+    setDiagram(null);
+  }, [request?.bookId, request?.mode, request?.selection]);
+
+  const drawDiagram = async () => {
+    if (!request || drawing || sending) return;
+    setDrawing(true);
+    setDrawError("");
+    setDrawStatus("正在构思图解…");
+    try {
+      const transcript = formatAskTranscript(messages);
+      const outcome = await generateDiagramWithCheck({
+        prompt: "把这段阅读内容和解释画成一张清晰的动态图解，突出核心概念与关系。",
+        bookId: request.bookId,
+        bookTitle: request.bookTitle,
+        selection: request.selection,
+        explanation: transcript,
+        allowFuture,
+        onStatus: setDrawStatus,
+      });
+      setDiagram(outcome.script);
+      window.dispatchEvent(
+        new CustomEvent("bookdesk:add-diagram-card", {
+          detail: {
+            script: outcome.script,
+            title: outcome.script.title,
+            bookId: request.bookId,
+            quote: request.selection,
+            source: request.bookTitle,
+            allowFuture,
+            repaired: outcome.repaired,
+          },
+        }),
+      );
+    } catch (err) {
+      setDrawError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDrawing(false);
+      setDrawStatus("");
+    }
+  };
 
   return (
     <>
@@ -116,6 +169,17 @@ export default function AskPanel({ request, onClose }: Props) {
                   {toolStatus ? <span className="chat-tool-status">{toolStatus}</span> : null}
                 </div>
               ) : null}
+              {diagram ? (
+                <div className="explain-diagram-preview">
+                  <DiagramPlayer script={diagram} autoPlay compact />
+                </div>
+              ) : null}
+              {drawing && drawStatus ? (
+                <div className="chat-message is-pending">{drawStatus}</div>
+              ) : null}
+              {drawError ? (
+                <div className="chat-message is-error">{drawError}</div>
+              ) : null}
             </div>
 
             <div className="chat-detail-row">
@@ -126,6 +190,21 @@ export default function AskPanel({ request, onClose }: Props) {
               >
                 再详细讲讲
               </button>
+              {mode !== "translate" ? (
+                <button
+                  className="chat-detail"
+                  disabled={
+                    drawing ||
+                    sending ||
+                    !messages.some((message) => message.role === "assistant")
+                  }
+                  onClick={() => void drawDiagram()}
+                  title="把这段问答画成动态图解，并放到书桌"
+                >
+                  {drawing ? <Loader2 size={12} className="spin" /> : <PenTool size={12} />}
+                  {drawing ? "画图中…" : diagram ? "重画图解" : "画成图解"}
+                </button>
+              ) : null}
             </div>
 
             <div className="chat-composer">

@@ -46,6 +46,16 @@ export function highlightPaintStyles(color: string, dark: boolean) {
     : { fill: highlightFill(color, false), "fill-opacity": "0.3", "mix-blend-mode": "multiply" };
 }
 
+/**
+ * 带评论的划线在原有填充外加一圈铅笔虚线，作为「这条划线有自己的想法」
+ * 的角标；颜色随主题换深浅，其余划线不受影响。
+ */
+export function highlightEdgeStyles(dark: boolean) {
+  return dark
+    ? { stroke: "#c9a44a", "stroke-width": "1.2", "stroke-dasharray": "3 2", "stroke-opacity": "0.95" }
+    : { stroke: "#8a6a14", "stroke-width": "1.2", "stroke-dasharray": "3 2", "stroke-opacity": "0.9" };
+}
+
 /** 书内搜索命中高亮：夜间同样要换成暗色调，否则看不见。 */
 export function searchHighlightPaintStyles(dark: boolean) {
   return dark

@@ -1,0 +1,33 @@
+# 测试：每次 push 到 main 和所有 PR 都跑一遍，挡住坏提交。
+# Go（vet + 全量测试）和前端（tsc + bun 测试套件）分开跑，谁挂了看对应 job。
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: CGO_ENABLED=0 go test ./...
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: 安装依赖
+        run: bun install --frozen-lockfile
+      - name: TypeScript 类型检查
+        run: bunx tsc --noEmit
+      - name: bun 测试
+        run: bun test ./tests

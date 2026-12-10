@@ -12,6 +12,7 @@ import ChatPanel, { type ChatTarget } from "./components/ChatPanel";
 import AskPanel, { type AskRequest } from "./components/AskPanel";
 import SettingsPanel from "./components/SettingsPanel";
 import ImageGenPanel from "./components/ImageGenPanel";
+import DiagramGenPanel from "./components/DiagramGenPanel";
 import LookupPanel, { type LookupRequest } from "./components/LookupPanel";
 import type { ReaderBook } from "./components/reader/ReaderView";
 import type { ReaderProgress } from "./components/reader/useEpubReader";
@@ -82,7 +83,10 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [imageGenOpen, setImageGenOpen] = useState(false);
+  const [diagramGenOpen, setDiagramGenOpen] = useState(false);
   const [chatTarget, setChatTarget] = useState<ChatTarget | null>(null);
+  // 对话中心抽屉整体开合：target 为空时显示会话列表，也允许打开。
+  const [chatOpen, setChatOpen] = useState(false);
   const [askRequest, setAskRequest] = useState<AskRequest | null>(null);
   const [lookup, setLookup] = useState<LookupRequest | null>(null);
   const [shareRequest, setShareRequest] = useState<ShareCardRequest | null>(null);
@@ -102,9 +106,22 @@ export default function App() {
     setLibraryOpen(false);
     setSearchOpen(false);
     setExcerptsOpen(false);
+    setChatOpen(false);
     setChatTarget(null);
     setAskRequest(null);
+    setDiagramGenOpen(false);
     setImageGenOpen(true);
+  }, []);
+  const toggleDiagramGenerator = useCallback(() => {
+    setSettingsOpen(false);
+    setLibraryOpen(false);
+    setSearchOpen(false);
+    setExcerptsOpen(false);
+    setChatOpen(false);
+    setChatTarget(null);
+    setAskRequest(null);
+    setImageGenOpen(false);
+    setDiagramGenOpen((v) => !v);
   }, []);
   const [lastBookId, setLastBookId] = useState<string | null>(null);
   const [activeBookId, setActiveBookId] = useState<string | null>(null);
@@ -296,6 +313,7 @@ export default function App() {
       try {
         const ok = await openBoard(id);
         if (!ok) throw new Error("画布不存在");
+        setChatOpen(false);
         setChatTarget(null);
         void refreshBoards();
       } catch (err) {
@@ -310,6 +328,7 @@ export default function App() {
       const created = await Board.create(`画布 ${boards.length + 1}`);
       await refreshBoards();
       await openBoard(created.id);
+      setChatOpen(false);
       setChatTarget(null);
     } catch (err) {
       toast(`新建画布失败：${errorText(err)}`, "error");
@@ -350,6 +369,7 @@ export default function App() {
             setBoards([{ id: created.id, name: created.name, folder: null }]);
             await openBoard(created.id);
           }
+          setChatOpen(false);
           setChatTarget(null);
         }
       } catch (err) {
@@ -442,6 +462,7 @@ export default function App() {
         setSettingsOpen(false);
         setImageGenOpen(false);
         // 伴读面板跟着书走：换一本书时关掉上一本的对话和问答，同一本书则保留。
+        setChatOpen(false);
         setChatTarget((current) => (current && current.bookId !== bookId ? null : current));
         setAskRequest((current) =>
           current && current.bookId !== bookId ? null : current,
@@ -564,6 +585,7 @@ export default function App() {
     setLibraryOpen(false);
     setSearchOpen(false);
     setSettingsOpen(false);
+    setChatOpen(false);
     setChatTarget(null);
     setAskRequest(null);
     setImageGenOpen(false);
@@ -574,6 +596,7 @@ export default function App() {
     setLibraryOpen(false);
     setExcerptsOpen(false);
     setSettingsOpen(false);
+    setChatOpen(false);
     setChatTarget(null);
     setAskRequest(null);
     setImageGenOpen(false);
@@ -877,6 +900,7 @@ export default function App() {
       setLibraryOpen(false);
       setExcerptsOpen(false);
       setSettingsOpen(false);
+      setChatOpen(false);
       setChatTarget(null);
       setAskRequest(null);
       setImageGenOpen(false);
@@ -900,8 +924,9 @@ export default function App() {
         setSettingsOpen(false);
         return;
       }
-      if (chatTarget) {
+      if (chatTarget || chatOpen) {
         event.preventDefault();
+        setChatOpen(false);
         setChatTarget(null);
         return;
       }
@@ -913,6 +938,11 @@ export default function App() {
       if (imageGenOpen) {
         event.preventDefault();
         setImageGenOpen(false);
+        return;
+      }
+      if (diagramGenOpen) {
+        event.preventDefault();
+        setDiagramGenOpen(false);
         return;
       }
       if (searchOpen) {
@@ -936,8 +966,10 @@ export default function App() {
     lookup,
     settingsOpen,
     chatTarget,
+    chatOpen,
     askRequest,
     imageGenOpen,
+    diagramGenOpen,
     searchOpen,
     excerptsOpen,
     libraryOpen,
@@ -971,6 +1003,41 @@ export default function App() {
     return stop;
   }, [runImport]);
 
+  // 对话中心：进入一段具体对话（关其它抽屉），或只打开会话列表。
+  const openChatTarget = useCallback((target: ChatTarget) => {
+    setLibraryOpen(false);
+    setSearchOpen(false);
+    setExcerptsOpen(false);
+    setSettingsOpen(false);
+    setAskRequest(null);
+    setImageGenOpen(false);
+    setChatTarget(target);
+    setChatOpen(true);
+  }, []);
+
+  // 从对话中心点开一段划线问答：对话抽屉让位给问 AI 面板。
+  const openAskRequest = useCallback((request: AskRequest) => {
+    setLibraryOpen(false);
+    setSearchOpen(false);
+    setExcerptsOpen(false);
+    setSettingsOpen(false);
+    setChatOpen(false);
+    setChatTarget(null);
+    setImageGenOpen(false);
+    setAskRequest(request);
+  }, []);
+
+  const openChatCenter = useCallback(() => {
+    setLibraryOpen(false);
+    setSearchOpen(false);
+    setExcerptsOpen(false);
+    setSettingsOpen(false);
+    setAskRequest(null);
+    setImageGenOpen(false);
+    setChatTarget(null);
+    setChatOpen(true);
+  }, []);
+
   useEffect(() => {
     const onChat = (event: Event) => {
       const detail = (event as CustomEvent).detail as
@@ -978,13 +1045,7 @@ export default function App() {
         | undefined;
       if (!detail?.bookId) return;
       const book = books.find((b) => b.id === detail.bookId);
-      setLibraryOpen(false);
-      setSearchOpen(false);
-      setExcerptsOpen(false);
-      setSettingsOpen(false);
-      setAskRequest(null);
-      setImageGenOpen(false);
-      setChatTarget({
+      openChatTarget({
         characterId: typeof detail.characterId === "string" ? detail.characterId : null,
         bookId: detail.bookId,
         bookTitle: book?.title ?? "这本书",
@@ -1001,13 +1062,7 @@ export default function App() {
         detail.mode === "explain" || detail.mode === "translate"
           ? detail.mode
           : "ask";
-      setLibraryOpen(false);
-      setSearchOpen(false);
-      setExcerptsOpen(false);
-      setSettingsOpen(false);
-      setChatTarget(null);
-      setImageGenOpen(false);
-      setAskRequest({
+      openAskRequest({
         bookId: detail.bookId,
         bookTitle: detail.bookTitle || "这本书",
         mode,
@@ -1055,13 +1110,20 @@ export default function App() {
     };
   }, [books]);
 
-  // 全屏阅读里看不到画布，生成摘录卡后回一句，免得以为没生效。
+  // 全屏阅读里看不到画布，生成摘录卡或图解卡后回一句，免得以为没生效。
   useEffect(() => {
-    const handler = () => {
+    const onQuote = () => {
       if (reader) toast("已放到书桌");
     };
-    window.addEventListener("bookdesk:quote-card-added", handler);
-    return () => window.removeEventListener("bookdesk:quote-card-added", handler);
+    const onDiagram = () => {
+      toast("图解卡已放到书桌");
+    };
+    window.addEventListener("bookdesk:quote-card-added", onQuote);
+    window.addEventListener("bookdesk:diagram-card-added", onDiagram);
+    return () => {
+      window.removeEventListener("bookdesk:quote-card-added", onQuote);
+      window.removeEventListener("bookdesk:diagram-card-added", onDiagram);
+    };
   }, [reader, toast]);
 
   const addTextCard = useCallback(() => {
@@ -1107,6 +1169,7 @@ export default function App() {
             setSearchOpen(false);
             setExcerptsOpen(false);
             setSettingsOpen(false);
+            setChatOpen(false);
             setChatTarget(null);
             setAskRequest(null);
             setImageGenOpen(false);
@@ -1124,11 +1187,13 @@ export default function App() {
             setLibraryOpen(false);
             setSearchOpen(false);
             setExcerptsOpen(false);
+            setChatOpen(false);
             setChatTarget(null);
             setAskRequest(null);
             setImageGenOpen(false);
             setSettingsOpen((v) => !v);
           }}
+          onOpenChat={openChatCenter}
         />
       )}
       <div className={`app-body ${sidebarOpen ? "has-sidebar" : ""}`}>
@@ -1147,6 +1212,7 @@ export default function App() {
               setSearchOpen(false);
               setExcerptsOpen(false);
               setSettingsOpen(false);
+              setChatOpen(false);
               setChatTarget(null);
               setAskRequest(null);
               setImageGenOpen(false);
@@ -1155,6 +1221,8 @@ export default function App() {
             onFitView={() => window.dispatchEvent(new CustomEvent("bookdesk:fit-view"))}
             onCreateBoard={() => void createBoard()}
             onGenerateImage={showImageGenerator}
+            onGenerateDiagram={toggleDiagramGenerator}
+            diagramOpen={diagramGenOpen}
           />
           {sidebarOpen ? (
             <Sidebar
@@ -1255,12 +1323,31 @@ export default function App() {
           onClose={() => setSearchOpen(false)}
           onOpenHit={openSearchHit}
         />
-        <ChatPanel target={chatTarget} onClose={() => setChatTarget(null)} />
+        <ChatPanel
+          open={chatOpen || chatTarget !== null}
+          target={chatTarget}
+          books={books}
+          onClose={() => {
+            setChatOpen(false);
+            setChatTarget(null);
+          }}
+          onBack={() => setChatTarget(null)}
+          onOpenTarget={openChatTarget}
+          onOpenAsk={openAskRequest}
+        />
         <AskPanel request={askRequest} onClose={() => setAskRequest(null)} />
         <ImageGenPanel
           open={imageGenOpen}
           boardId={board?.id}
           onClose={() => setImageGenOpen(false)}
+        />
+        <DiagramGenPanel
+          open={diagramGenOpen}
+          boardId={board?.id}
+          books={books}
+          activeBookId={activeBookId}
+          boardBookIds={boardBookIds}
+          onClose={() => setDiagramGenOpen(false)}
         />
         <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
         <LookupPanel request={lookup} onClose={() => setLookup(null)} />

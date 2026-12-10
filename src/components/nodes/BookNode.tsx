@@ -12,6 +12,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import type { RevealTarget } from "../../lib/reveal";
+import CommentPopover from "../reader/CommentPopover";
 import FindPopover from "../reader/FindPopover";
 import ExplainPopover from "../reader/ExplainPopover";
 import SelectionMenu from "../reader/SelectionMenu";
@@ -186,6 +187,13 @@ export function BookCard({ id, data: d, selected, children }: {
             session={reader.explain}
             onClose={reader.closeExplain}
             onSave={reader.saveExplain}
+          />
+        ) : null}
+        {reader.comment ? (
+          <CommentPopover
+            draft={reader.comment}
+            onSave={reader.saveComment}
+            onDismiss={reader.dismissComment}
           />
         ) : null}
         {reader.hover ? (

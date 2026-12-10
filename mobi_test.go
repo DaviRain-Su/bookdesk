@@ -45,7 +45,8 @@ func appendExthTag(out *bytes.Buffer, tag uint32, data []byte) {
 func buildTestExth(tags ...struct {
 	tag  uint32
 	data []byte
-}) []byte {
+},
+) []byte {
 	var body bytes.Buffer
 	for _, t := range tags {
 		appendExthTag(&body, t.tag, t.data)
@@ -73,7 +74,8 @@ func buildTestRecord0(opts struct {
 	fdstCount   uint32
 	skelIdx     uint32
 	fragIdx     uint32
-}) []byte {
+},
+) []byte {
 	rec := make([]byte, 296+len(opts.exth)+len(opts.fullName))
 	putU16(rec, 0, uint16(opts.compression))
 	putU32(rec, 4, uint32(opts.textLen))
@@ -133,7 +135,8 @@ func appendVWI(out *bytes.Buffer, val uint32) { out.Write(encodeVWI(val)) }
 func buildTestIndx(controlBytes byte, tagx []byte, entries []struct {
 	text    string
 	tagData []byte
-}, ctoc string) [][]byte {
+}, ctoc string,
+) [][]byte {
 	// 条目段：连续条目 + IDXT 位置表。
 	var entryBytes bytes.Buffer
 	positions := make([]int, len(entries))
@@ -172,7 +175,7 @@ func buildTestIndx(controlBytes byte, tagx []byte, entries []struct {
 	mainHead := make([]byte, 56)
 	copy(mainHead, "INDX")
 	putU32(mainHead, 4, 192)
-	putU32(mainHead, 24, 1)      // 1 个条目段
+	putU32(mainHead, 24, 1) // 1 个条目段
 	putU32(mainHead, 28, 0xFDE9)
 	putU32(mainHead, 52, boolToInt(ctoc != "")) // nctoc
 	var mainRec bytes.Buffer

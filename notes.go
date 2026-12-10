@@ -50,6 +50,11 @@ func (Notes) SetHighlightColor(ctx context.Context, id, color string) error {
 	return setHighlightColor(id, color)
 }
 
+// SetHighlightComment 写下或清除一条划线的评论；comment 为空串时删除评论。
+func (Notes) SetHighlightComment(ctx context.Context, id, comment string) error {
+	return setHighlightComment(id, comment)
+}
+
 func (Notes) SaveCard(ctx context.Context, input SaveCardInput) (Card, error) {
 	now := nowSeconds()
 	createdAt := now

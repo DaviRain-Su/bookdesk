@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -16,17 +16,19 @@ import {
   type Viewport,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { BookPlus, Library, Maximize2, Minus, Plus } from "lucide-react";
+import { BookPlus, Library, Maximize2, Minus, Plus, Undo2 } from "lucide-react";
 import BookNode from "./nodes/BookNode";
 import TextNode from "./nodes/TextNode";
 import ImageNode from "./nodes/ImageNode";
 import CharacterNode from "./nodes/CharacterNode";
+import DiagramNode from "./nodes/DiagramNode";
 import { ActiveBookContext } from "./ActiveBookContext";
 import type { Tool } from "./Toolbar";
 import { Board, Characters, Notes, type ImportedNote } from "../mygo";
 import type { BookLocation } from "../types";
+import { diagramToBoardGraph, type DiagramScript } from "../lib/diagram";
 import { serializeEdges, serializeNodes, type BoardMeta } from "../lib/board";
-import { asAiCardMode, planAiCardLink } from "../lib/aiCard";
+import { asAiCardMode, findExcerptNode, planAiCardLink } from "../lib/aiCard";
 import { REVEAL_EVENT, type RevealTarget } from "../lib/reveal";
 import { createAutosave, flushOnLeave } from "../lib/autosave";
 import { isBoardDeleted } from "../lib/boardLifecycle";
@@ -37,6 +39,7 @@ const nodeTypes = {
   text: TextNode,
   image: ImageNode,
   character: CharacterNode,
+  diagram: DiagramNode,
 };
 
 function ZoomBar() {
@@ -78,16 +81,19 @@ interface Props {
 
 function nodeSize(node: Node): { width: number; height: number } {
   const width = Number(
-    (node.style as { width?: number } | undefined)?.width ?? (node.type === "book" ? 640 : 320),
+    (node.style as { width?: number } | undefined)?.width ??
+      (node.type === "book" ? 640 : node.type === "diagram" ? 540 : 320),
   );
   const height =
     node.type === "book"
       ? 640
-      : node.type === "text"
-        ? 240
-        : node.type === "character"
-          ? 210
-          : 260;
+      : node.type === "diagram"
+        ? 370
+        : node.type === "text"
+          ? 240
+          : node.type === "character"
+            ? 210
+            : 260;
   return { width, height };
 }
 
@@ -149,6 +155,17 @@ function BoardCanvas({
     edges: serializeEdges(initialEdges),
   });
   const lastBookIds = useRef("");
+  const [recentGraphBatch, setRecentGraphBatch] = useState<{
+    nodeIds: string[];
+    edgeIds: string[];
+    count: number;
+  } | null>(null);
+  const graphBatchTimers = useRef<number[]>([]);
+  useEffect(() => {
+    return () => {
+      for (const timer of graphBatchTimers.current) window.clearTimeout(timer);
+    };
+  }, []);
 
   const autosave = useMemo(
     () => createAutosave(
@@ -760,6 +777,270 @@ function BoardCanvas({
   useEffect(() => {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent).detail as
+        | {
+            boardId?: string;
+            script?: DiagramScript;
+            title?: string;
+            prompt?: string;
+            bookId?: string | null;
+            quote?: string;
+            source?: string;
+            location?: BookLocation | null;
+            allowFuture?: boolean;
+            repaired?: boolean;
+          }
+        | undefined;
+      if (!detail?.script) return;
+      if (detail.boardId && detail.boardId !== board.id) return;
+
+      const bookId = detail.bookId ?? "";
+      const quote = detail.quote?.trim() ?? "";
+      const location = detail.location ?? null;
+      const excerpt =
+        quote && bookId
+          ? findExcerptNode(
+              nodesRef.current.map((n) => ({
+                id: n.id,
+                type: n.type,
+                data: n.data as {
+                  quote?: string;
+                  sourceBookId?: string | null;
+                  quoteLocation?: { bookId?: string; cfi?: string | null } | null;
+                  kind?: string;
+                },
+              })),
+              bookId,
+              quote,
+              location?.cfi ?? null,
+            )
+          : null;
+      const bookNode = bookId
+        ? nodesRef.current.find(
+            (n) => n.type === "book" && (n.data as { bookId?: string }).bookId === bookId,
+          )
+        : undefined;
+
+      let base: { x: number; y: number };
+      if (excerpt) {
+        const excerptNode = nodesRef.current.find((n) => n.id === excerpt.id);
+        base = excerptNode
+          ? { x: excerptNode.position.x + 360, y: excerptNode.position.y }
+          : { x: (bookNode?.position.x ?? 0) + 700, y: (bookNode?.position.y ?? 0) + 60 };
+      } else if (bookNode) {
+        base = { x: bookNode.position.x + 700, y: bookNode.position.y + 60 };
+      } else {
+        const center = screenToFlowPosition({
+          x: window.innerWidth / 2,
+          y: window.innerHeight / 2,
+        });
+        base = { x: center.x - 270, y: center.y - 185 };
+      }
+
+      const position = findFreePosition(nodesRef.current, base, { width: 540, height: 370 });
+      const node: Node = {
+        id: `diagram-${crypto.randomUUID()}`,
+        type: "diagram",
+        position,
+        data: {
+          title: detail.title || detail.script.title || "手绘图解",
+          script: detail.script,
+          prompt: detail.prompt ?? "",
+          quote: quote || undefined,
+          source: detail.source ?? "",
+          sourceBookId: bookId || null,
+          quoteLocation: location,
+          allowFuture: Boolean(detail.allowFuture),
+          repaired: Boolean(detail.repaired),
+        },
+        style: { width: 540 },
+      };
+
+      setNodes((nds) => [...nds, node]);
+      if (excerpt) {
+        setEdges((eds) =>
+          addEdge(
+            {
+              id: `e-${crypto.randomUUID()}`,
+              source: excerpt.id,
+              target: node.id,
+              style: { stroke: "#b8b3a6", strokeWidth: 1.5 },
+            },
+            eds,
+          ),
+        );
+      } else if (bookNode) {
+        setEdges((eds) =>
+          addEdge(
+            {
+              id: `e-${crypto.randomUUID()}`,
+              source: bookNode.id,
+              target: node.id,
+              style: { stroke: "#b8b3a6", strokeWidth: 1.5 },
+            },
+            eds,
+          ),
+        );
+      }
+      window.dispatchEvent(
+        new CustomEvent("bookdesk:diagram-card-added", { detail: { bookId: bookId || null } }),
+      );
+    };
+    window.addEventListener("bookdesk:add-diagram-card", handler);
+    return () => window.removeEventListener("bookdesk:add-diagram-card", handler);
+  }, [board.id, screenToFlowPosition, setEdges, setNodes]);
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        onReply?: (cards: { title: string; quote: string; body: string }[]) => void;
+      }>).detail;
+      if (!detail?.onReply) return;
+      const selectedCards = nodesRef.current
+        .filter((n) => n.selected && (n.type === "text" || n.type === "character"))
+        .map((n) => {
+          const data = n.data as Record<string, unknown>;
+          if (n.type === "character") {
+            return {
+              title: `人物：${String(data.name ?? "")}`,
+              quote: "",
+              body: String(data.description ?? ""),
+            };
+          }
+          return {
+            title: String(data.title ?? ""),
+            quote: String(data.quote ?? ""),
+            body: String(data.body ?? ""),
+          };
+        })
+        .filter((item) => item.title || item.quote || item.body);
+      detail.onReply(selectedCards);
+    };
+    window.addEventListener("bookdesk:query-selected-cards", handler);
+    return () => window.removeEventListener("bookdesk:query-selected-cards", handler);
+  }, []);
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent).detail as
+        | {
+            boardId?: string;
+            script?: DiagramScript;
+            anchorNodeId?: string;
+            bookId?: string | null;
+            source?: string;
+          }
+        | undefined;
+      if (!detail?.script) return;
+      if (detail.boardId && detail.boardId !== board.id) return;
+
+      const existingRects = nodesRef.current.map((n) => {
+        const size = nodeSize(n);
+        return { x: n.position.x, y: n.position.y, width: size.width, height: size.height };
+      });
+      const anchorNode = detail.anchorNodeId
+        ? nodesRef.current.find((n) => n.id === detail.anchorNodeId)
+        : detail.bookId
+          ? nodesRef.current.find(
+              (n) => n.type === "book" && (n.data as { bookId?: string }).bookId === detail.bookId,
+            )
+          : undefined;
+      let anchor: { x: number; y: number };
+      if (anchorNode) {
+        const s = nodeSize(anchorNode);
+        anchor = { x: anchorNode.position.x + s.width + 72, y: anchorNode.position.y };
+      } else {
+        const center = screenToFlowPosition({
+          x: window.innerWidth / 2,
+          y: window.innerHeight / 2,
+        });
+        anchor = { x: center.x - 260, y: center.y - 160 };
+      }
+
+      const plan = diagramToBoardGraph(detail.script, {
+        existingRects,
+        anchor,
+        bookId: detail.bookId ?? null,
+        source: detail.source ?? "",
+      });
+      if (plan.nodes.length === 0) return;
+
+      // 清理上一批落位定时器
+      for (const timer of graphBatchTimers.current) window.clearTimeout(timer);
+      graphBatchTimers.current = [];
+
+      const createdNodeIds = plan.nodes.map((n) => n.id);
+      const createdEdgeIds = plan.edges.map((e) => e.id);
+
+      // 依次落位卡片（每张间隔 80ms），落完再连接带标签箭头，产生“在书桌上边想边铺”的轻量节奏。
+      plan.nodes.forEach((node, index) => {
+        const timer = window.setTimeout(() => {
+          setNodes((nds) => (nds.some((n) => n.id === node.id) ? nds : [...nds, node]));
+          persistNode(node);
+        }, index * 80);
+        graphBatchTimers.current.push(timer);
+      });
+
+      const edgeTimer = window.setTimeout(() => {
+        if (plan.edges.length > 0) {
+          setEdges((eds) => {
+            const existingIds = new Set(eds.map((e) => e.id));
+            return [...eds, ...plan.edges.filter((e) => !existingIds.has(e.id))];
+          });
+        }
+        void setCenter(
+          plan.bounds.x + plan.bounds.width / 2,
+          plan.bounds.y + plan.bounds.height / 2,
+          { zoom: 0.9, duration: 380 },
+        );
+      }, plan.nodes.length * 80 + 40);
+      graphBatchTimers.current.push(edgeTimer);
+
+      setRecentGraphBatch({
+        nodeIds: createdNodeIds,
+        edgeIds: createdEdgeIds,
+        count: plan.nodes.length,
+      });
+      const expireTimer = window.setTimeout(() => {
+        setRecentGraphBatch((cur) =>
+          cur && cur.nodeIds[0] === createdNodeIds[0] ? null : cur,
+        );
+      }, 15000);
+      graphBatchTimers.current.push(expireTimer);
+
+      window.dispatchEvent(
+        new CustomEvent("bookdesk:diagram-board-laid", {
+          detail: { count: plan.nodes.length, edges: plan.edges.length },
+        }),
+      );
+    };
+    window.addEventListener("bookdesk:layout-diagram-on-board", handler);
+    return () => window.removeEventListener("bookdesk:layout-diagram-on-board", handler);
+  }, [board.id, persistNode, screenToFlowPosition, setCenter, setEdges, setNodes]);
+
+  const undoRecentGraphBatch = useCallback(async () => {
+    if (!recentGraphBatch) return;
+    const { nodeIds, edgeIds } = recentGraphBatch;
+    for (const timer of graphBatchTimers.current) window.clearTimeout(timer);
+    graphBatchTimers.current = [];
+    setRecentGraphBatch(null);
+    const idSet = new Set(nodeIds);
+    const edgeSet = new Set(edgeIds);
+    const targets = nodesRef.current.filter((n) => idSet.has(n.id));
+    setNodes((nds) => nds.filter((n) => !idSet.has(n.id)));
+    setEdges((eds) =>
+      eds.filter((e) => !edgeSet.has(e.id) && !idSet.has(e.source) && !idSet.has(e.target)),
+    );
+    for (const node of targets) {
+      const cardId = (node.data as { cardId?: string }).cardId;
+      if (typeof cardId === "string") {
+        void Notes.deleteCard(cardId).catch(() => {});
+      }
+    }
+  }, [recentGraphBatch, setEdges, setNodes]);
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent).detail as
         | { nodeId?: string; patch?: Record<string, unknown> }
         | undefined;
       if (!detail?.nodeId || !detail.patch) return;
@@ -900,6 +1181,20 @@ function BoardCanvas({
         <ZoomBar />
       </ReactFlow>
       </ActiveBookContext.Provider>
+
+      {recentGraphBatch ? (
+        <div className="graph-undo-bar" role="status">
+          <span>已铺出 {recentGraphBatch.count} 张可编辑卡片</span>
+          <button
+            type="button"
+            className="graph-undo-btn"
+            onClick={() => void undoRecentGraphBatch()}
+          >
+            <Undo2 size={13} />
+            撤销本次铺图
+          </button>
+        </div>
+      ) : null}
 
       {nodes.length === 0 ? (
         <div className="canvas-empty">

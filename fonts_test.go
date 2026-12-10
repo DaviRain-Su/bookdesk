@@ -1,3 +1,5 @@
+//go:build darwin
+
 package main
 
 import (
@@ -7,6 +9,7 @@ import (
 )
 
 // 本机枚举应该给出支持中文的家族；macOS 自带宋体和苹方，列表不该是空的。
+// 非 macOS 的兜底返回空列表（见 fonts_other.go），这个断言只在 macOS 有意义。
 func TestFontsListReturnsCJKFamilies(t *testing.T) {
 	list, err := (Fonts{}).List(context.Background())
 	if err != nil {

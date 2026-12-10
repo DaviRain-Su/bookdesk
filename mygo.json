@@ -2,7 +2,7 @@
   "name": "书桌",
   "slug": "bookdesk",
   "identifier": "dev.davirian.bookdesk",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "macos": {
     "minimumSystemVersion": "13.0"
   },

@@ -223,6 +223,17 @@ func (Ai) TestAgent(ctx context.Context) (AgentTest, error) {
 	return acpStart(ctx, config), nil
 }
 
+// TestConnection 用当前引擎（内置 API 或 OpenAI 兼容）发一个最小请求，
+// 让用户配完立刻知道通不通，不用等到第一次问答才报错。
+// 外部 Agent 的可用性走 TestAgent（真实拉起适配器），这里只管 HTTP 通道。
+func (Ai) TestConnection(ctx context.Context) (TestReply, error) {
+	reply := streamHTTP(ctx, "", "", "ping", "回复 pong 两个字母即可。", "", "low", 16, false)
+	if reply.OK {
+		return TestReply{OK: true, Message: "连接正常。"}, nil
+	}
+	return TestReply{OK: false, Message: reply.Message}, nil
+}
+
 // WarmUp 提前把外部 Agent 拉起来：打开对话或问 AI 面板时调用，
 // 首次提问就省掉启动进程（尤其是走 npx 的适配器）的等待。
 // 原生 Agent 一问一进程，没有常驻进程可预热；内置 API 也不用预热。
@@ -262,10 +273,13 @@ func (Ai) Cancel(ctx context.Context, turnID string) error {
 }
 
 // ForgetSession 清除某个角色（会话键）的对话记忆。
-// 内置 API 的记忆也在这次一起清掉。
+// 内置 API 的记忆和落库的历史都在这次一起清掉。
 func (Ai) ForgetSession(ctx context.Context, sessionKey string) error {
 	acpForgetSession(sessionKey)
 	builtinForget(sessionKey)
+	if err := deleteChatSession(sessionKey); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -589,8 +603,10 @@ const (
 	builtinTrimChars   = 8000
 )
 
-var builtinMu sync.Mutex
-var builtinHistory = map[string][]anthropicMessage{}
+var (
+	builtinMu      sync.Mutex
+	builtinHistory = map[string][]anthropicMessage{}
+)
 
 // trimBuiltinContent 单条内容超长时只留尾部：下一轮提问本来就会重发书页上下文，
 // 存进历史的旧上下文意义不大，末尾的问题反而要留着。
@@ -648,9 +664,58 @@ func builtinForget(key string) {
 	delete(builtinHistory, key)
 }
 
+// builtinRestoreFromDB 把落库的历史回填进内置记忆：app 重启后内置引擎的
+// 内存会话已丢，继续对话时模型看到的上下文要和对话列表里显示的一致。
+// 上限与裁剪规则和 builtinRemember 相同（消息数、总字数、按 user/assistant
+// 成对、以 user 开头）。失败时静默：没有回填也能继续对话，只是模型少了
+// 旧上下文。
+func builtinRestoreFromDB(key string) {
+	rows, err := chatMessagesForSession(key)
+	if err != nil || len(rows) == 0 {
+		return
+	}
+	turns := make([]anthropicMessage, 0, len(rows))
+	for _, r := range rows {
+		if r.Role != "user" && r.Role != "assistant" {
+			continue
+		}
+		turns = append(turns, anthropicMessage{Role: r.Role, Content: trimBuiltinContent(r.Text, builtinTrimChars)})
+	}
+	if len(turns) > builtinMaxMessages {
+		turns = turns[len(turns)-builtinMaxMessages:]
+	}
+	total := 0
+	cut := 0
+	for i := len(turns) - 1; i >= 0; i-- {
+		total += utf8.RuneCountInString(turns[i].Content)
+		if total > builtinMaxChars {
+			cut = i + 1
+			break
+		}
+	}
+	if cut%2 == 1 {
+		cut++
+	}
+	if cut > len(turns)-2 {
+		cut = len(turns) - 2
+	}
+	if cut < 0 {
+		cut = 0
+	}
+	builtinMu.Lock()
+	defer builtinMu.Unlock()
+	// 会话进行中别覆盖：回填只发生在内存为空时，调用方已保证，
+	// 这里再加一道防并发覆盖。
+	if len(builtinHistory[key]) == 0 {
+		builtinHistory[key] = turns[cut:]
+	}
+}
+
 // 内置 API 的「停止」：turnID 对应一个关闭信号，请求读到信号就中断。
-var builtinCancelMu sync.Mutex
-var builtinCancels = map[string]chan struct{}{}
+var (
+	builtinCancelMu sync.Mutex
+	builtinCancels  = map[string]chan struct{}{}
+)
 
 func builtinRegister(turnID string) chan struct{} {
 	stop := make(chan struct{})
@@ -1203,4 +1268,144 @@ func (Ai) Ask(ctx context.Context, input SelectionAskInput) (ChatReply, error) {
 		maxTokens = 8000
 	}
 	return streamHTTP(ctx, sessionKey, input.TurnID, system, user, selectionMemoryText(input), effort, maxTokens, true), nil
+}
+
+const diagramSystemBase = `你是一位擅长「边讲边画」的阅读图解助手。请根据给定的读书内容或问题，输出一个严格符合 JSON 格式的轻量手绘动态图解剧本，只输出 JSON（不要附带 Markdown 说明文字）。
+
+逻辑画布固定为 960 x 540（左上角为 0,0，顶部标题占 y 0..48，底部字幕占 y 468..540，请把所有图形和文字放在 x 36..924、y 60..456 内）。
+
+设计原则（请先想清结构再下笔）：
+1. 先选最贴切的结构（structure）：
+   - "timeline"：历史事件/剧情发展，一条横向主轴 + 上下交替事件卡片
+   - "relations"：人物/势力关系，节点居中或环形排布，箭头写清关系
+   - "flow"：因果流程/机制，从左到右 2~4 个阶段，用 send 演示流转
+   - "comparison"：概念/观点对比，左右对称两栏，颜色区分
+   - "evolution"：同一画面的状态演变，用 update 改色/改字/变淡（opacity: 35）
+2. 边讲边画：3~6 个 step，每个 step 的 say 是 1 句简短中文（12~34 字），do 里的动作通过 "at" 锚定到 say 里的原词（按出现顺序排列）。
+3. 画面克制：画布只写关键词/短标签（每框不超过 14 字），完整解释放进 say 字幕；元素间距留足 32~48 像素，避免框体半重叠、文字撑破框、箭头穿过非端点框体或互相交叉（需要绕行时给箭头加 "via": [[x,y]]）。
+4. 箭头只能连接已经添加在画布上的元素 id，所以先 add 两端再 add arrow。
+
+JSON Schema：
+{
+  "diagram": 1,
+  "title": "简短标题（6~16字）",
+  "structure": "timeline | relations | flow | comparison | evolution",
+  "steps": [
+    {
+      "say": "这一步的解说字幕。",
+      "do": [
+        { "at": "字幕里的词", "add": { "id": "a", "type": "rectangle", "x": 80, "y": 170, "width": 200, "height": 90, "label": "关键词", "color": "blue" } },
+        { "at": "后面的词", "add": { "id": "b", "type": "ellipse", "x": 660, "y": 170, "width": 200, "height": 90, "label": "结果", "color": "teal" } },
+        { "add": { "id": "l1", "type": "arrow", "from": "a", "to": "b", "label": "推动", "color": "orange" } },
+        { "send": { "along": "l1", "color": "red" } }
+      ],
+      "pause": 0.4
+    }
+  ]
+}
+
+支持的元素 type：
+- rectangle / ellipse / diamond：必填 id, x, y, width, height；可选 label, fontSize(默认18), color
+- text：必填 id, x, y, text；可选 fontSize(默认18), textAlign("left"|"center"|"right"), color
+- arrow：必填 id, from(元素id或[x,y]), to(元素id或[x,y])；可选 via([[x,y],...]), label, strokeStyle("solid"|"dashed"|"dotted"), color
+- line：必填 id, points([[x,y],...])；可选 closed(boolean), strokeStyle, strokeWidth, color
+
+支持的动作动词（每个 action 只能有一个）：
+- add：单个元素或元素数组；可选 enter("draw"|"fade"|"none")
+- update：单个或数组 { id, x, y, dx, dy, width, height, label, text, color, strokeStyle, opacity }
+- remove：元素 id 或数组
+- pulse：元素 id 或数组（短暂强调）
+- send：连线 id 或 { along, color, reverse }（光点沿连线流动）
+
+可用 color：ink, blue, teal, green, yellow, orange, red, violet, gray。`
+
+func diagramUserMessage(input DiagramInput) (system, user string) {
+	system = diagramSystemBase
+	if strings.TrimSpace(input.BookID) != "" {
+		system = withSpoilerGuard(diagramSystemBase)
+	}
+
+	var out strings.Builder
+	if strings.TrimSpace(input.BookID) != "" {
+		snippetKey := firstRunes(strings.TrimSpace(input.Selection), 24)
+		if snippetKey == "" {
+			snippetKey = firstRunes(strings.TrimSpace(input.Prompt), 24)
+		}
+		ctxText := buildContext(ChatInput{
+			BookID:            input.BookID,
+			BookTitle:         input.BookTitle,
+			CharacterName:     snippetKey,
+			VisibleText:       input.VisibleText,
+			ChapterTitle:      input.ChapterTitle,
+			CurrentSpineIndex: input.CurrentSpineIndex,
+			AllowFuture:       input.AllowFuture,
+		})
+		out.WriteString(ctxText)
+	}
+
+	if sel := strings.TrimSpace(input.Selection); sel != "" {
+		cut := ceilCharBoundary(sel, min(len(sel), maxVisibleBytes))
+		out.WriteString("\n【选中的原文】\n")
+		out.WriteString(sel[:cut])
+		out.WriteString("\n")
+	}
+	if exp := strings.TrimSpace(input.Explanation); exp != "" {
+		cut := ceilCharBoundary(exp, min(len(exp), 3200))
+		out.WriteString("\n【已有解释】\n")
+		out.WriteString(exp[:cut])
+		out.WriteString("\n")
+	}
+	if cards := strings.TrimSpace(input.CardContext); cards != "" {
+		cut := ceilCharBoundary(cards, min(len(cards), 4000))
+		out.WriteString("\n【画布上选中的卡片内容】\n")
+		out.WriteString(cards[:cut])
+		out.WriteString("\n")
+	}
+	if existing := strings.TrimSpace(input.ExistingScript); existing != "" {
+		cut := ceilCharBoundary(existing, min(len(existing), 12000))
+		out.WriteString("\n【当前图解 JSON】\n")
+		out.WriteString(existing[:cut])
+		out.WriteString("\n")
+	}
+
+	if feedback := strings.TrimSpace(input.CheckFeedback); feedback != "" {
+		out.WriteString("\n【静态几何检查发现的问题，请一并修复并输出完整修正后的 JSON】\n")
+		out.WriteString(feedback)
+		out.WriteString("\n")
+	}
+
+	prompt := strings.TrimSpace(input.Prompt)
+	if prompt == "" {
+		if strings.TrimSpace(input.ExistingScript) != "" && strings.TrimSpace(input.CheckFeedback) != "" {
+			prompt = "请修复上面静态检查指出的问题，保持原本内容和风格，只输出修正后的完整 JSON。"
+		} else {
+			prompt = "请把上面这段阅读内容画成一张清晰的动态图解。"
+		}
+	}
+	out.WriteString("\n【读者要求】\n")
+	out.WriteString(prompt)
+	return system, strings.TrimSpace(out.String())
+}
+
+// Diagram 根据读书内容、选中卡片或微调指令生成手绘动态图解 JSON。
+// 每次独立请求，不污染角色对话或划选问答会话记忆。
+func (Ai) Diagram(ctx context.Context, input DiagramInput) (ChatReply, error) {
+	if strings.TrimSpace(input.Prompt) == "" &&
+		strings.TrimSpace(input.Selection) == "" &&
+		strings.TrimSpace(input.CardContext) == "" &&
+		strings.TrimSpace(input.ExistingScript) == "" {
+		return ChatReply{OK: false, Message: "先告诉我想画什么，或选中一段书页/卡片。"}, nil
+	}
+
+	system, user := diagramUserMessage(input)
+	engine := readSetting(settingEngine, defaultEngine)
+	if engine == "acp" {
+		config := agentConfig()
+		if nativeEngine, ok := nativeEngineForCommand(config.command); ok {
+			return nativePrompt(ctx, nativeEngine, config.command, config.cwd, "", input.TurnID, system, user), nil
+		}
+		return acpPrompt(ctx, config, "diagram-"+input.TurnID, input.TurnID, system, user), nil
+	}
+
+	return streamHTTP(ctx, "", input.TurnID, system, user, "", "medium", 4096, false), nil
 }

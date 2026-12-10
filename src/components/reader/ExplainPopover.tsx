@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { PanelRight, Send, Square, StickyNote, X } from "lucide-react";
+import { Loader2, PanelRight, PenTool, Send, Square, StickyNote, X } from "lucide-react";
 import {
   askScopeHint,
   DETAIL_QUESTION,
@@ -11,6 +11,8 @@ import {
   type AskRequest,
 } from "../../lib/useAskSession";
 import { clampExplainPopover } from "../../lib/popover";
+import { generateDiagramWithCheck, type DiagramScript } from "../../lib/diagram";
+import DiagramPlayer from "../diagram/DiagramPlayer";
 import type { ExplainSession } from "./useEpubReader";
 
 interface Props {
@@ -32,6 +34,10 @@ export default function ExplainPopover({ session, onClose, onSave }: Props) {
   const sessionApi = useAskSession(request);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [drawing, setDrawing] = useState(false);
+  const [drawStatus, setDrawStatus] = useState("");
+  const [drawError, setDrawError] = useState("");
+  const [diagram, setDiagram] = useState<DiagramScript | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [host, setHost] = useState({ width: 640, height: 480 });
   useLayoutEffect(() => {
@@ -92,6 +98,44 @@ export default function ExplainPopover({ session, onClose, onSave }: Props) {
     }
   };
 
+  const drawDiagram = async () => {
+    if (drawing || sessionApi.sending) return;
+    setDrawing(true);
+    setDrawError("");
+    setDrawStatus("正在构思图解…");
+    try {
+      const outcome = await generateDiagramWithCheck({
+        prompt: "把这段阅读内容和解释画成一张清晰的动态图解，突出核心概念与关系。",
+        bookId: session.bookId,
+        bookTitle: session.bookTitle,
+        selection: session.selection,
+        explanation: transcript,
+        allowFuture: sessionApi.allowFuture,
+        onStatus: setDrawStatus,
+      });
+      setDiagram(outcome.script);
+      window.dispatchEvent(
+        new CustomEvent("bookdesk:add-diagram-card", {
+          detail: {
+            script: outcome.script,
+            title: outcome.script.title,
+            bookId: session.bookId,
+            quote: session.selection,
+            source: session.source,
+            location: session.location,
+            allowFuture: sessionApi.allowFuture,
+            repaired: outcome.repaired,
+          },
+        }),
+      );
+    } catch (err) {
+      setDrawError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDrawing(false);
+      setDrawStatus("");
+    }
+  };
+
   return (
     <div
       ref={rootRef}
@@ -145,6 +189,17 @@ export default function ExplainPopover({ session, onClose, onSave }: Props) {
             {sessionApi.toolStatus || "正在想…"}
           </div>
         ) : null}
+        {diagram ? (
+          <div className="explain-diagram-preview">
+            <DiagramPlayer script={diagram} autoPlay compact />
+          </div>
+        ) : null}
+        {drawing && drawStatus ? (
+          <div className="explain-message is-pending">{drawStatus}</div>
+        ) : null}
+        {drawError ? (
+          <div className="explain-message is-error">{drawError}</div>
+        ) : null}
       </div>
       <div className="explain-tools">
         <button
@@ -156,6 +211,19 @@ export default function ExplainPopover({ session, onClose, onSave }: Props) {
           onClick={() => void sessionApi.send(DETAIL_QUESTION, true)}
         >
           再详细讲讲
+        </button>
+        <button
+          type="button"
+          disabled={
+            drawing ||
+            sessionApi.sending ||
+            !sessionApi.messages.some((message) => message.role === "assistant")
+          }
+          onClick={() => void drawDiagram()}
+          title="把这段解释画成动态图解，并放到书桌"
+        >
+          {drawing ? <Loader2 size={13} className="spin" /> : <PenTool size={13} />}
+          {drawing ? "画图中…" : diagram ? "重画图解" : "画成图解"}
         </button>
         <button type="button" disabled={!canSave} onClick={() => void save()}>
           <StickyNote size={13} />

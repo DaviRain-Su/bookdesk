@@ -6,6 +6,7 @@ import {
   Library,
   Maximize2,
   MousePointer2,
+  PenTool,
   Plus,
   Sparkles,
   Spline,
@@ -25,6 +26,8 @@ interface Props {
   onFitView: () => void;
   onCreateBoard: () => void;
   onGenerateImage: () => void;
+  onGenerateDiagram: () => void;
+  diagramOpen?: boolean;
 }
 
 const tools: { id: Tool; label: string; icon: typeof Hand }[] = [
@@ -45,6 +48,8 @@ export default function Toolbar({
   onFitView,
   onCreateBoard,
   onGenerateImage,
+  onGenerateDiagram,
+  diagramOpen = false,
 }: Props) {
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
@@ -87,6 +92,14 @@ export default function Toolbar({
         </button>
       ))}
       <div className="tool-sep" />
+      <button
+        className={`tool ${diagramOpen ? "is-active" : ""}`}
+        title="画一张动态图解"
+        aria-pressed={diagramOpen}
+        onClick={onGenerateDiagram}
+      >
+        <PenTool size={17} strokeWidth={1.8} />
+      </button>
       <div className="tool-more" ref={moreRef}>
         <button
           className={`tool ${moreOpen ? "is-active" : ""}`}

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -34,9 +35,51 @@ func openDB() error {
 		} {
 			_, _ = database.Execute(ctx, pragma)
 		}
+		// 先备份再迁移：迁移本身出问题时还有旧结构的快照可退回。
+		_ = backupDatabase(database, ctx)
 		dbErr = migrate(database)
 	})
 	return dbErr
+}
+
+// backupDatabase 每次启动把库文件快照进 userData/backups/，保留最近 5 份。
+// 插件的 authorizer 禁止 VACUUM INTO（防止写插件目录之外的文件），所以改用
+// wal_checkpoint(TRUNCATE) 把 WAL 合回主库后再拷贝主库文件——那一刻快照是
+// 自洽的；之后的新写入照常进新的 WAL，不会动到已拷出的文件。
+func backupDatabase(d *sqlite.DB, ctx context.Context) error {
+	backupDir := filepath.Join(userDataDir, "backups")
+	entries, err := os.ReadDir(backupDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			if err := os.MkdirAll(backupDir, 0o755); err != nil {
+				return err
+			}
+		} else {
+			return err
+		}
+	}
+	// 时间戳命名，按文件名排序即按时间排序；文件数不足时不用删。
+	const keep = 5
+	var backups []string
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasPrefix(entry.Name(), "bookdesk-") && strings.HasSuffix(entry.Name(), ".db") {
+			backups = append(backups, entry.Name())
+		}
+	}
+	for len(backups) >= keep {
+		_ = os.Remove(filepath.Join(backupDir, backups[0]))
+		backups = backups[1:]
+	}
+	stamp := time.Now().Format("20060102-150405.000000")
+	target := filepath.Join(backupDir, "bookdesk-"+stamp+".db")
+	if _, err := d.Execute(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(filepath.Join(userDataDir, "bookdesk.db"))
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(target, data, 0o644)
 }
 
 func db() (*sqlite.DB, error) {
@@ -90,7 +133,8 @@ func migrate(d *sqlite.DB) error {
   text TEXT NOT NULL,
   color TEXT NOT NULL DEFAULT 'yellow',
   created_at INTEGER NOT NULL,
-  page_label TEXT
+  page_label TEXT,
+  comment TEXT
 )`,
 		`CREATE TABLE IF NOT EXISTS cards (
   id TEXT PRIMARY KEY,
@@ -130,9 +174,20 @@ func migrate(d *sqlite.DB) error {
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 )`,
+		`CREATE TABLE IF NOT EXISTS chat_messages (
+  id TEXT PRIMARY KEY,
+  session_key TEXT NOT NULL,
+  book_id TEXT NOT NULL,
+  book_title TEXT NOT NULL,
+  character_name TEXT NOT NULL,
+  role TEXT NOT NULL,
+  text TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+)`,
 		"CREATE INDEX IF NOT EXISTS idx_highlights_book ON highlights(book_id)",
 		"CREATE INDEX IF NOT EXISTS idx_cards_source ON cards(source_book_id)",
 		"CREATE INDEX IF NOT EXISTS idx_characters_book ON characters(book_id)",
+		"CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_key, created_at)",
 	}
 	for _, sql := range statements {
 		if _, err := d.Execute(ctx, sql); err != nil {
@@ -159,6 +214,10 @@ func migrate(d *sqlite.DB) error {
 	if err := ensureColumn(d, "highlights", "page_label", "ALTER TABLE highlights ADD COLUMN page_label TEXT"); err != nil {
 		return err
 	}
+	// 划线评论是后加的，旧库补列。
+	if err := ensureColumn(d, "highlights", "comment", "ALTER TABLE highlights ADD COLUMN comment TEXT"); err != nil {
+		return err
+	}
 	if err := ensureColumn(d, "cards", "quote_page_label", "ALTER TABLE cards ADD COLUMN quote_page_label TEXT"); err != nil {
 		return err
 	}
@@ -166,6 +225,13 @@ func migrate(d *sqlite.DB) error {
 		return err
 	}
 	if err := backfillAICardOrigins(d); err != nil {
+		return err
+	}
+	// 划线问答的原文与动作是后加的：人物对话这两列为 NULL。
+	if err := ensureColumn(d, "chat_messages", "selection", "ALTER TABLE chat_messages ADD COLUMN selection TEXT"); err != nil {
+		return err
+	}
+	if err := ensureColumn(d, "chat_messages", "mode", "ALTER TABLE chat_messages ADD COLUMN mode TEXT"); err != nil {
 		return err
 	}
 
@@ -332,6 +398,7 @@ func deleteBook(bookID string) error {
 		{"DELETE FROM book_text_fts WHERE book_id = ?", []any{bookID}},
 		{"DELETE FROM highlights WHERE book_id = ?", []any{bookID}},
 		{"DELETE FROM characters WHERE book_id = ?", []any{bookID}},
+		{"DELETE FROM chat_messages WHERE book_id = ?", []any{bookID}},
 		{"DELETE FROM settings WHERE key = ?", []any{readingProgressKey + bookID}},
 	} {
 		if _, err := d.Execute(ctx, stmt.sql, stmt.args...); err != nil {
@@ -620,12 +687,12 @@ func insertHighlight(h Highlight) error {
 		return err
 	}
 	_, err = d.Execute(context.Background(),
-		"INSERT INTO highlights (id, book_id, cfi, spine_index, href, char_offset, text, color, created_at, page_label) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		h.ID, h.BookID, optStringArg(h.Location.CFI), h.Location.SpineIndex, optStringArg(h.Location.Href), optIntArg(h.Location.CharOffset), h.Text, h.Color, h.CreatedAt, optStringArg(h.Location.PageLabel))
+		"INSERT INTO highlights (id, book_id, cfi, spine_index, href, char_offset, text, color, created_at, page_label, comment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		h.ID, h.BookID, optStringArg(h.Location.CFI), h.Location.SpineIndex, optStringArg(h.Location.Href), optIntArg(h.Location.CharOffset), h.Text, h.Color, h.CreatedAt, optStringArg(h.Location.PageLabel), optStringArg(h.Comment))
 	return err
 }
 
-const highlightSelectCols = "id, book_id, cfi, spine_index, href, char_offset, text, color, created_at, page_label"
+const highlightSelectCols = "id, book_id, cfi, spine_index, href, char_offset, text, color, created_at, page_label, comment"
 
 func scanHighlight(row []any) Highlight {
 	return Highlight{
@@ -647,6 +714,9 @@ func scanHighlight(row []any) Highlight {
 func finishHighlight(h Highlight, row []any) Highlight {
 	if len(row) > 9 {
 		h.Location.PageLabel = asOptString(row[9])
+	}
+	if len(row) > 10 {
+		h.Comment = asOptString(row[10])
 	}
 	if h.Color == "" {
 		h.Color = "yellow"
@@ -804,6 +874,20 @@ func aiCardIDsInNodes(raw string) []string {
 	return ids
 }
 
+// setHighlightComment 更新一条划线的评论；空串视为删除评论。
+func setHighlightComment(id, comment string) error {
+	d, err := db()
+	if err != nil {
+		return err
+	}
+	var arg any
+	if trimmed := strings.TrimSpace(comment); trimmed != "" {
+		arg = trimmed
+	}
+	_, err = d.Execute(context.Background(), "UPDATE highlights SET comment = ? WHERE id = ?", arg, id)
+	return err
+}
+
 // ---------- cards ----------
 
 func upsertCard(card Card) error {
@@ -956,6 +1040,109 @@ func getCharacterCreatedAt(id string) (int64, bool) {
 		return 0, false
 	}
 	return asInt(rows.Values[0][0]), true
+}
+
+// ---------- chat ----------
+
+func insertChatMessage(m ChatMessageRow) error {
+	d, err := db()
+	if err != nil {
+		return err
+	}
+	_, err = d.Execute(context.Background(),
+		`INSERT INTO chat_messages (id, session_key, book_id, book_title, character_name, role, text, created_at, selection, mode)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.SessionKey, m.BookID, m.BookTitle, m.CharacterName, m.Role, m.Text, m.CreatedAt,
+		optStringArg(m.Selection), optStringArg(m.Mode))
+	return err
+}
+
+func chatMessagesForSession(sessionKey string) ([]ChatMessageRow, error) {
+	d, err := db()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.Query(context.Background(),
+		"SELECT id, session_key, book_id, book_title, character_name, role, text, created_at, selection, mode FROM chat_messages WHERE session_key = ? ORDER BY created_at ASC, id ASC", sessionKey)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ChatMessageRow, 0, len(rows.Values))
+	for _, row := range rows.Values {
+		out = append(out, ChatMessageRow{
+			ID:            asString(row[0]),
+			SessionKey:    asString(row[1]),
+			BookID:        asString(row[2]),
+			BookTitle:     asString(row[3]),
+			CharacterName: asString(row[4]),
+			Role:          asString(row[5]),
+			Text:          asString(row[6]),
+			CreatedAt:     asInt(row[7]),
+			Selection:     asOptString(row[8]),
+			Mode:          asOptString(row[9]),
+		})
+	}
+	return out, nil
+}
+
+func deleteChatSession(sessionKey string) error {
+	d, err := db()
+	if err != nil {
+		return err
+	}
+	_, err = d.Execute(context.Background(), "DELETE FROM chat_messages WHERE session_key = ?", sessionKey)
+	return err
+}
+
+func chatSessionSummary(sessionKey string) (*ChatSessionRow, error) {
+	all, err := chatSessionSummaries()
+	if err != nil {
+		return nil, err
+	}
+	for i := range all {
+		if all[i].SessionKey == sessionKey {
+			return &all[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// chatSessionSummaries 返回每段会话的最新一条和消息数。会话数是有限量级
+// （一个人物一段），窗口函数一次取全量比两次查询合并更直白。
+func chatSessionSummaries() ([]ChatSessionRow, error) {
+	d, err := db()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.Query(context.Background(), `
+SELECT session_key, book_id, book_title, character_name, text, created_at, n, selection, mode
+FROM (
+  SELECT
+    COUNT(*) OVER (PARTITION BY session_key) AS n,
+    ROW_NUMBER() OVER (PARTITION BY session_key ORDER BY created_at DESC, id DESC) AS rn,
+    id, session_key, book_id, book_title, character_name, text, created_at, selection, mode
+  FROM chat_messages
+) latest
+WHERE rn = 1
+ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ChatSessionRow, 0, len(rows.Values))
+	for _, row := range rows.Values {
+		out = append(out, ChatSessionRow{
+			SessionKey:    asString(row[0]),
+			BookID:        asString(row[1]),
+			BookTitle:     asString(row[2]),
+			CharacterName: asString(row[3]),
+			LastText:      asString(row[4]),
+			LastAt:        asInt(row[5]),
+			MessageCount:  asInt(row[6]),
+			Selection:     asOptString(row[7]),
+			Mode:          asOptString(row[8]),
+		})
+	}
+	return out, nil
 }
 
 // ---------- settings ----------

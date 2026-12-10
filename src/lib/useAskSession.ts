@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Ai, events } from "../mygo";
+import { Ai, Chat as ChatStore, events } from "../mygo";
 import { readReadingContext } from "./reading";
 
 export type AskMode = "ask" | "explain" | "translate";
@@ -33,6 +33,37 @@ const MODE_QUESTION: Record<AskMode, string> = {
 export const DETAIL_QUESTION = "再讲详细一些，把关键的地方展开。";
 
 const histories = new Map<string, AskMessage[]>();
+
+/** 落库的定位信息：发送这一轮时的会话与出处。error 只显示不落库。 */
+interface AskPersist {
+  sessionKey: string;
+  bookId: string;
+  bookTitle: string;
+  selection: string;
+  mode: AskMode;
+}
+
+/** 会话列表里的标题：划线摘要（去掉多余空白，取前 24 字）。 */
+function selectionTitle(selection: string): string {
+  const text = selection.replace(/\s+/g, " ").trim();
+  if (!text) return "划线问答";
+  const chars = [...text];
+  return chars.length > 24 ? `${chars.slice(0, 24).join("")}…` : text;
+}
+
+function persistAskMessage(persist: AskPersist, message: AskMessage) {
+  if (message.role === "error") return;
+  void ChatStore.save({
+    sessionKey: persist.sessionKey,
+    bookId: persist.bookId,
+    bookTitle: persist.bookTitle,
+    characterName: selectionTitle(persist.selection),
+    role: message.role,
+    text: message.text,
+    selection: persist.selection,
+    mode: persist.mode,
+  }).catch(() => {});
+}
 
 /** 正在流出的一轮。气泡卸掉时只要标记保留，侧栏还能接上同一轮。 */
 interface LiveTurn {
@@ -194,6 +225,8 @@ export function useAskSession(request: AskRequest | null) {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const streamRef = useRef<string | null>(null);
   const streamKeyRef = useRef("");
+  // 取消在途的库历史回填；切走之后晚到的填充不许盖掉新会话。
+  const cleanupLoadCancel = useRef<() => void>(() => {});
 
   const requestKey = request ? requestKeyFor(request) : "";
   const requestKeyRef = useRef(requestKey);
@@ -251,6 +284,47 @@ export function useAskSession(request: AskRequest | null) {
     }
     if (!request) return;
     setMessages(histories.get(requestKey) ?? []);
+    // 内存里还没有这段划线的历史时从库里回填：app 重启后历史以库为准，
+    // 和人物对话同一套存储。会话键按打开时的阅读位置取；「允许后文」关着
+    // 的一种没有时再试开着的一种——用户开过这个开关发过的那一轮也该恢复。
+    if ((histories.get(requestKey) ?? []).length === 0) {
+      const context = readReadingContext(request.bookId);
+      const storedKey = (allowFuture: boolean) =>
+        sessionKeyFor(
+          request.bookId,
+          request.selection,
+          context?.spineIndex ?? 0,
+          allowFuture,
+        );
+      const applyRows = (rows: Array<{ id: string; role: string; text: string }>) => {
+        if (rows.length === 0) return false;
+        if ((histories.get(requestKey) ?? []).length > 0) return false;
+        histories.set(
+          requestKey,
+          rows.map((row) => ({
+            id: row.id,
+            role: row.role === "user" ? ("user" as const) : ("assistant" as const),
+            text: row.text,
+          })),
+        );
+        publishAskViews();
+        return true;
+      };
+      let cancelled = false;
+      void (async () => {
+        try {
+          const rows = await ChatStore.list(storedKey(false));
+          if (cancelled || applyRows(rows)) return;
+          const fallback = await ChatStore.list(storedKey(true));
+          if (!cancelled) applyRows(fallback);
+        } catch {
+          /* 回填失败就当没有历史 */
+        }
+      })();
+      cleanupLoadCancel.current = () => {
+        cancelled = true;
+      };
+    }
     setInput("");
     if (!live) setAllowFuture(false);
     else setAllowFuture(live.allowFuture);
@@ -264,6 +338,7 @@ export function useAskSession(request: AskRequest | null) {
     }
     return () => {
       window.clearTimeout(focusTimer);
+      cleanupLoadCancel.current();
       const turnId = streamRef.current;
       const key = streamKeyRef.current;
       streamRef.current = null;
@@ -290,10 +365,11 @@ export function useAskSession(request: AskRequest | null) {
     };
   }, [requestKey]);
 
-  const appendTo = (key: string, message: AskMessage) => {
+  const appendTo = (key: string, message: AskMessage, persist?: AskPersist) => {
     const next = [...(histories.get(key) ?? []), message];
     histories.set(key, next);
     publishAskViews();
+    if (persist) persistAskMessage(persist, message);
   };
 
   const send = async (questionOverride?: string, detailed = false) => {
@@ -308,15 +384,29 @@ export function useAskSession(request: AskRequest | null) {
     beginAskTurn(sendKey, turnId, allowFutureRef.current);
     setStreamText("");
     setToolStatus("");
+    // 会话键带上阅读位置和是否允许后文：翻回去或关掉后文后，不再沿用可能
+    // 带过后文内容的那一轮。落库也用这个键，和请求保持同一套。
+    const context = readReadingContext(current.bookId);
+    const persist: AskPersist = {
+      sessionKey: sessionKeyFor(
+        current.bookId,
+        current.selection,
+        context?.spineIndex ?? 0,
+        allowFutureRef.current,
+      ),
+      bookId: current.bookId,
+      bookTitle: current.bookTitle,
+      selection: current.selection,
+      mode: current.mode,
+    };
     // 开发模式会把效果跑两遍并取消第一次请求。问题已经写进记录时不要再加一条。
     const prior = histories.get(sendKey) ?? [];
     const last = prior[prior.length - 1];
     if (!(last?.role === "user" && last.text === question)) {
-      appendTo(sendKey, { id: crypto.randomUUID(), role: "user", text: question });
+      appendTo(sendKey, { id: crypto.randomUUID(), role: "user", text: question }, persist);
     }
     setInput("");
     setSending(true);
-    const context = readReadingContext(current.bookId);
     try {
       const reply = await Ai.ask({
         bookId: current.bookId,
@@ -330,20 +420,19 @@ export function useAskSession(request: AskRequest | null) {
         allowFuture: allowFutureRef.current,
         detailed,
         turnId,
-        sessionKey: sessionKeyFor(
-          current.bookId,
-          current.selection,
-          context?.spineIndex ?? 0,
-          allowFutureRef.current,
-        ),
+        sessionKey: persist.sessionKey,
       });
       if (!finishAskTurn(sendKey, turnId)) return;
       const partial = reply.text.trim();
-      appendTo(sendKey, {
-        id: crypto.randomUUID(),
-        role: reply.ok ? "assistant" : "error",
-        text: reply.ok ? reply.text : partial ? `${partial}\n\n${reply.message}` : reply.message,
-      });
+      appendTo(
+        sendKey,
+        {
+          id: crypto.randomUUID(),
+          role: reply.ok ? "assistant" : "error",
+          text: reply.ok ? reply.text : partial ? `${partial}\n\n${reply.message}` : reply.message,
+        },
+        persist,
+      );
     } catch (err) {
       if (!finishAskTurn(sendKey, turnId)) return;
       appendTo(sendKey, {

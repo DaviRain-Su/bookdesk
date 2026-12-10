@@ -63,6 +63,14 @@ export function parseEdges(json: string | null | undefined): Edge[] {
         source: e.source,
         target: e.target,
         type: typeof e.type === "string" ? e.type : "default",
+        ...(typeof e.label === "string" && e.label ? { label: e.label } : {}),
+        ...(e.labelStyle && typeof e.labelStyle === "object"
+          ? { labelStyle: e.labelStyle as Edge["labelStyle"] }
+          : {}),
+        ...(e.labelBgStyle && typeof e.labelBgStyle === "object"
+          ? { labelBgStyle: e.labelBgStyle as Edge["labelBgStyle"] }
+          : {}),
+        ...(e.markerEnd ? { markerEnd: e.markerEnd as Edge["markerEnd"] } : {}),
         style: (e.style as Edge["style"]) ?? undefined,
       });
     }
@@ -98,6 +106,10 @@ export function serializeEdges(edges: Edge[]): string {
       source: e.source,
       target: e.target,
       type: e.type,
+      ...(typeof e.label === "string" && e.label ? { label: e.label } : {}),
+      ...(e.labelStyle ? { labelStyle: e.labelStyle } : {}),
+      ...(e.labelBgStyle ? { labelBgStyle: e.labelBgStyle } : {}),
+      ...(e.markerEnd ? { markerEnd: e.markerEnd } : {}),
       style: e.style,
     })),
   );

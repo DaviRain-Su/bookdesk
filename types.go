@@ -56,6 +56,8 @@ type Highlight struct {
 	Text      string       `json:"text"`
 	Color     string       `json:"color"`
 	CreatedAt int64        `json:"createdAt"`
+	// Comment 是读者给这条划线写下的评论；没有评论时为 NULL。
+	Comment *string `json:"comment"`
 }
 
 type Card struct {
@@ -170,6 +172,12 @@ type AgentTest struct {
 	Message string `json:"message"`
 }
 
+// TestReply 是 HTTP 通道（内置 API / OpenAI 兼容）的测连接结果。
+type TestReply struct {
+	OK      bool   `json:"ok"`
+	Message string `json:"message"`
+}
+
 // AgentCandidate 是设置页里可以点选的已知 ACP Agent。
 type AgentCandidate struct {
 	ID      string `json:"id"`
@@ -222,6 +230,25 @@ type WordLookupInput struct {
 	Sentence  *string `json:"sentence"`
 	BookTitle *string `json:"bookTitle"`
 	TurnID    string  `json:"turnId"`
+}
+
+// DiagramInput 是一次手绘动态图解生成或微调请求。
+// 带 BookID 时遵守与问 AI 相同的防剧透已读范围约束；
+// ExistingScript 非空时基于已有剧本微调；CheckFeedback 非空时为自动修复轮。
+type DiagramInput struct {
+	Prompt            string  `json:"prompt"`
+	BookID            string  `json:"bookId"`
+	BookTitle         string  `json:"bookTitle"`
+	Selection         string  `json:"selection"`
+	Explanation       string  `json:"explanation"`
+	CardContext       string  `json:"cardContext"`
+	VisibleText       string  `json:"visibleText"`
+	ChapterTitle      *string `json:"chapterTitle"`
+	CurrentSpineIndex int64   `json:"currentSpineIndex"`
+	AllowFuture       bool    `json:"allowFuture"`
+	ExistingScript    string  `json:"existingScript"`
+	CheckFeedback     string  `json:"checkFeedback"`
+	TurnID            string  `json:"turnId"`
 }
 
 // OpenFileEvent 把 Finder 双击打开的文件交给前端导入。

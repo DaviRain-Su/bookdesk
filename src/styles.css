@@ -2013,7 +2013,8 @@ button:disabled {
 }
 
 .reader-overlay.theme-night .selection-popover,
-.reader-overlay.theme-night .hover-popover {
+.reader-overlay.theme-night .hover-popover,
+.reader-overlay.theme-night .comment-popover {
   background: rgba(58, 58, 54, 0.96);
 }
 
@@ -2363,6 +2364,28 @@ button:disabled {
   font-size: 13px;
   line-height: 1.6;
   color: var(--ink);
+}
+
+/* 划线下面读者自己写的评论；划线是原文，评论是自己的话，用不同颜色区分。 */
+.excerpt-comment {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 5px;
+  padding-left: 8px;
+  border-left: 2px solid var(--accent-soft);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.excerpt-comment svg {
+  flex: none;
+  display: inline;
+  vertical-align: -2px;
+  margin-right: 4px;
+  color: var(--accent);
 }
 
 .excerpt-meta {
@@ -2764,6 +2787,92 @@ button:disabled {
 
 .explain-send:disabled {
   opacity: 0.4;
+}
+
+/* ---------- Comment popover ---------- */
+
+.comment-popover {
+  position: absolute;
+  z-index: 9;
+  transform: translate(-50%, 8px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(320px, calc(100% - 24px));
+  padding: 8px;
+  background: rgba(35, 34, 30, 0.94);
+  border-radius: 10px;
+  box-shadow: 0 6px 20px rgba(35, 34, 30, 0.25);
+}
+
+.comment-popover.is-flipped {
+  transform: translate(-50%, -100%);
+}
+
+.comment-popover textarea {
+  width: 100%;
+  resize: none;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f5f2e8;
+  font-size: 12.5px;
+  line-height: 1.55;
+  font-family: inherit;
+}
+
+.comment-popover textarea:focus {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+.comment-popover textarea::placeholder {
+  color: rgba(245, 242, 232, 0.45);
+}
+
+.comment-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.comment-hint {
+  margin-right: auto;
+  font-size: 10.5px;
+  color: rgba(245, 242, 232, 0.5);
+}
+
+.comment-popover button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  color: #f5f2e8;
+  font-size: 12px;
+}
+
+.comment-popover button:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.comment-popover button.is-primary {
+  background: var(--accent);
+  color: #fff;
+}
+
+.comment-popover button.is-primary:hover {
+  filter: brightness(1.08);
+}
+
+.comment-popover button.is-primary:disabled {
+  opacity: 0.5;
+}
+
+.comment-popover button.is-danger {
+  color: #f0b6ac;
 }
 
 .hover-popover {
@@ -3249,6 +3358,160 @@ button:disabled {
 
 .chat-drawer {
   width: 380px;
+}
+
+/* 会话列表 / 选书 / 选人物的列表页 */
+
+.chat-head-with-back {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.chat-head-with-back h2 {
+  margin: 0;
+}
+
+.chat-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chat-list-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-list-row:hover {
+  background: var(--paper-2, #f6f2e8);
+  border-color: var(--border, #e5dfd2);
+}
+
+.chat-list-kind {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(47, 107, 82, 0.1);
+  color: var(--accent, #2f6b52);
+}
+
+.chat-list-kind.is-ask {
+  background: rgba(206, 150, 60, 0.14);
+  color: #8a5f1e;
+}
+
+.chat-list-title.is-ask {
+  font-weight: 500;
+}
+
+.chat-list-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chat-list-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink, #23221e);
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chat-list-book {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3, #8d8776);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-list-preview {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-3, #8d8776);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-list-side {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-3, #8d8776);
+}
+
+.chat-list-time {
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.chat-list-cover {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 40px;
+  border-radius: 5px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--paper-2, #f6f2e8);
+  border: 1px solid var(--border, #e5dfd2);
+  color: var(--ink-3, #8d8776);
+}
+
+.chat-list-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.chat-list-empty {
+  margin: auto;
+  padding: 28px 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+  color: var(--ink-3, #8d8776);
+}
+
+.chat-list-empty p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--ink-2, #55503f);
+}
+
+.chat-list-empty span {
+  font-size: 11.5px;
+  line-height: 1.7;
+  max-width: 230px;
 }
 
 /* ---------- Ask panel (划选问 AI) ---------- */
@@ -4160,4 +4423,381 @@ button:disabled {
   .topbar-left { gap: 8px; }
   .topbar .board-name { max-width: 170px; }
 }
+
+/* ---------- 手绘动态图解卡 & 轻量生成浮层 ---------- */
+
+.diagram-card {
+  width: 540px;
+  padding: 0;
+  overflow: hidden;
+  background: var(--bg-elevated, #fcfbf8);
+  display: flex;
+  flex-direction: column;
+}
+
+.diagram-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 36px 8px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.diagram-card-title {
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.diagram-card-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  max-width: 200px;
+}
+
+.diagram-card-source > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.diagram-player {
+  display: flex;
+  flex-direction: column;
+}
+
+.diagram-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #fdfbf7;
+  cursor: pointer;
+}
+
+.diagram-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.diagram-controls {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-top: 1px solid var(--border);
+  background: rgba(248, 246, 240, 0.85);
+}
+
+.diagram-player.is-compact .diagram-controls {
+  padding: 5px 8px;
+  gap: 5px;
+}
+
+.diagram-ctl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated, #fff);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.diagram-ctl-btn:hover {
+  background: var(--accent-soft);
+}
+
+.diagram-seek {
+  flex: 1;
+  min-width: 60px;
+  accent-color: var(--accent, #2f6b52);
+  cursor: pointer;
+}
+
+.diagram-time {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.diagram-refine-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated, #fff);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.diagram-refine-toggle:hover,
+.diagram-refine-toggle.is-active {
+  border-color: var(--accent, #2f6b52);
+  color: var(--accent, #2f6b52);
+  background: var(--accent-soft);
+}
+
+.diagram-refine {
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--border);
+  background: rgba(252, 251, 248, 0.96);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.diagram-refine-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.diagram-refine-row input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #fff;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.diagram-refine-row input:focus {
+  outline: none;
+  border-color: var(--accent, #2f6b52);
+}
+
+.diagram-refine-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--accent, #2f6b52);
+  color: #fff;
+  cursor: pointer;
+}
+
+.diagram-refine-send:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.diagram-refine-status {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.diagram-refine-error {
+  margin: 0;
+  font-size: 11.5px;
+  color: #b43c3c;
+}
+
+.diagram-empty {
+  padding: 36px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.explain-diagram-preview {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.diagramgen-panel {
+  width: 356px;
+}
+
+.diagramgen-context-pill {
+  font-size: 11.5px;
+  color: var(--accent, #2f6b52);
+  background: var(--accent-soft, rgba(47, 107, 82, 0.09));
+  border-radius: 8px;
+  padding: 5px 9px;
+}
+
+.diagramgen-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.diagramgen-chip {
+  font-size: 11px;
+  color: var(--ink-2);
+  background: rgba(0, 0, 0, 0.035);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 9px;
+  cursor: pointer;
+}
+
+.diagramgen-chip:hover:not(:disabled) {
+  border-color: var(--accent, #2f6b52);
+  color: var(--accent, #2f6b52);
+}
+
+.diagramgen-select {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #fff;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.diagramgen-future {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.imagegen-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.imagegen-label {
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.imagegen-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.imagegen-hint {
+  font-size: 11px;
+  color: var(--ink-3);
+  line-height: 1.4;
+}
+
+.imagegen-error {
+  margin: 0;
+  font-size: 12px;
+  color: #b43c3c;
+}
+
+.imagegen-pending {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--accent-soft, rgba(47, 107, 82, 0.08));
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.chat-detail-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.text-card.has-accent {
+  border-top-width: 3px;
+}
+
+.diagramgen-mode {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.045);
+}
+
+.diagramgen-mode button {
+  height: 24px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.diagramgen-mode button.is-active {
+  background: var(--bg-elevated, #fff);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.graph-undo-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 22;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(252, 251, 248, 0.96);
+  backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-float);
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.graph-undo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated, #fff);
+  color: var(--accent, #2f6b52);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.graph-undo-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent, #2f6b52);
+}
+
+
 

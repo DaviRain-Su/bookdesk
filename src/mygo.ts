@@ -164,10 +164,71 @@ export interface ChatInput {
   sessionKey: string;
 }
 
+/** ChatMessageRow 是对话里的一条消息，展示与落库同构。 */
+export interface ChatMessageRow {
+  id: string;
+  sessionKey: string;
+  bookId: string;
+  bookTitle: string;
+  characterName: string;
+  role: string;
+  text: string;
+  createdAt: number;
+  selection: string | null;
+  mode: string | null;
+}
+
 export interface ChatReply {
   ok: boolean;
   text: string;
   message: string;
+}
+
+/** ChatSaveInput 是前端要落库的一条消息。ID 和时间由这边生成。 */
+export interface ChatSaveInput {
+  sessionKey: string;
+  bookId: string;
+  bookTitle: string;
+  characterName: string;
+  role: string;
+  text: string;
+  /** Selection 是划线问答的原文；人物对话为空。Mode 是 ask/explain/translate。 */
+  selection: string | null;
+  mode: string | null;
+}
+
+/** ChatSessionRow 是会话列表里的一项：一段对话的最新状态。 */
+export interface ChatSessionRow {
+  sessionKey: string;
+  bookId: string;
+  bookTitle: string;
+  characterName: string;
+  lastText: string;
+  lastAt: number;
+  messageCount: number;
+  selection: string | null;
+  mode: string | null;
+}
+
+/**
+ * DiagramInput 是一次手绘动态图解生成或微调请求。
+ * 带 BookID 时遵守与问 AI 相同的防剧透已读范围约束；
+ * ExistingScript 非空时基于已有剧本微调；CheckFeedback 非空时为自动修复轮。
+ */
+export interface DiagramInput {
+  prompt: string;
+  bookId: string;
+  bookTitle: string;
+  selection: string;
+  explanation: string;
+  cardContext: string;
+  visibleText: string;
+  chapterTitle: string | null;
+  currentSpineIndex: number;
+  allowFuture: boolean;
+  existingScript: string;
+  checkFeedback: string;
+  turnId: string;
 }
 
 /** FontCandidate 是阅读设置字体下拉里的一项；Family 直接进 CSS font-family。 */
@@ -194,6 +255,8 @@ export interface Highlight {
   text: string;
   color: string;
   createdAt: number;
+  /** Comment 是读者给这条划线写下的评论；没有评论时为 NULL。 */
+  comment: string | null;
 }
 
 /** ImageStatus 是设置页「生成图片」一节的当前配置。 */
@@ -377,6 +440,12 @@ export interface ShareFileResult {
   cancelled: boolean;
 }
 
+/** TestReply 是 HTTP 通道（内置 API / OpenAI 兼容）的测连接结果。 */
+export interface TestReply {
+  ok: boolean;
+  message: string;
+}
+
 export interface WordLookupInput {
   word: string;
   sentence: string | null;
@@ -468,6 +537,10 @@ export const Notes = {
   setHighlightColor(id: string, color: string): Promise<void> {
     return call("Notes.SetHighlightColor", id, color);
   },
+  /** SetHighlightComment 写下或清除一条划线的评论；comment 为空串时删除评论。 */
+  setHighlightComment(id: string, comment: string): Promise<void> {
+    return call("Notes.SetHighlightComment", id, comment);
+  },
 } as const;
 
 /** Board 是画布服务；一块画布的数据类型叫 BoardData。 */
@@ -519,6 +592,29 @@ export const Characters = {
   },
 } as const;
 
+/** Chat 是服务类型。 */
+export const Chat = {
+  /** Delete 清掉一段会话的落库历史（配合 Ai.forgetSession）。 */
+  delete(sessionKey: string): Promise<void> {
+    return call("Chat.Delete", sessionKey);
+  },
+  /** List 按时间顺序返回一段会话的全部消息。 */
+  list(sessionKey: string): Promise<ChatMessageRow[]> {
+    return call("Chat.List", sessionKey);
+  },
+  save(input: ChatSaveInput): Promise<void> {
+    return call("Chat.Save", input);
+  },
+  /** Session 返回一段会话的最新状态；没有历史时为 nil。 */
+  session(sessionKey: string): Promise<ChatSessionRow | null> {
+    return call("Chat.Session", sessionKey);
+  },
+  /** Sessions 返回所有有历史的会话，最近活跃的在前。 */
+  sessions(): Promise<ChatSessionRow[]> {
+    return call("Chat.Sessions");
+  },
+} as const;
+
 /**
  * Reading 记录上次用的模式、上次读的书，以及每本书的阅读位置。
  * 只写 settings 表，不新建数据库，也不碰 books/ 里的书。
@@ -551,7 +647,7 @@ export const Reading = {
 export const Ai = {
   /**
    * Ask 处理划选文字后的「问 AI / 解释 / 翻译」。
-   * 发送范围沿用人物对话的约束：只带当前可见页和已读范围内的片段。
+   * 默认只带本章开头到当前页末尾、选中的文字，以及之前章节里的相关片段。
    */
   ask(input: SelectionAskInput): Promise<ChatReply> {
     return call("Ai.Ask", input);
@@ -574,8 +670,15 @@ export const Ai = {
     return call("Ai.DetectAgents");
   },
   /**
+   * Diagram 根据读书内容、选中卡片或微调指令生成手绘动态图解 JSON。
+   * 每次独立请求，不污染角色对话或划选问答会话记忆。
+   */
+  diagram(input: DiagramInput): Promise<ChatReply> {
+    return call("Ai.Diagram", input);
+  },
+  /**
    * ForgetSession 清除某个角色（会话键）的对话记忆。
-   * 内置 API 的记忆也在这次一起清掉。
+   * 内置 API 的记忆和落库的历史都在这次一起清掉。
    */
   forgetSession(sessionKey: string): Promise<void> {
     return call("Ai.ForgetSession", sessionKey);
@@ -593,7 +696,10 @@ export const Ai = {
   setOpenAIConfig(model: string, baseURL: string): Promise<void> {
     return call("Ai.SetOpenAIConfig", model, baseURL);
   },
-  /** SetOpenAIKey 把 OpenAI 兼容通道的 Key 放进钥匙串。空字符串表示删除。本地 Ollama / LM Studio 可以不调用它。 */
+  /**
+   * SetOpenAIKey 把 OpenAI 兼容通道的 Key 放进钥匙串。空字符串表示删除。
+   * 本地 Ollama / LM Studio 可以不调用它。
+   */
   setOpenAIKey(key: string): Promise<void> {
     return call("Ai.SetOpenAIKey", key);
   },
@@ -606,6 +712,14 @@ export const Ai = {
   /** TestAgent 是设置页的「检测」：按当前设置确认 Agent 能启动。 */
   testAgent(): Promise<AgentTest> {
     return call("Ai.TestAgent");
+  },
+  /**
+   * TestConnection 用当前引擎（内置 API 或 OpenAI 兼容）发一个最小请求，
+   * 让用户配完立刻知道通不通，不用等到第一次问答才报错。
+   * 外部 Agent 的可用性走 TestAgent（真实拉起适配器），这里只管 HTTP 通道。
+   */
+  testConnection(): Promise<TestReply> {
+    return call("Ai.TestConnection");
   },
   /**
    * WarmUp 提前把外部 Agent 拉起来：打开对话或问 AI 面板时调用，
