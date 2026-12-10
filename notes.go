@@ -70,6 +70,7 @@ func (Notes) SaveCard(ctx context.Context, input SaveCardInput) (Card, error) {
 		ImageRelPath:  input.ImageRelPath,
 		SourceBookID:  input.SourceBookID,
 		CharacterName: input.CharacterName,
+		Origin:        input.Origin,
 		CreatedAt:     createdAt,
 		UpdatedAt:     now,
 	}

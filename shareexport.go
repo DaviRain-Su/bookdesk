@@ -27,6 +27,10 @@ func normalizeShareText(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+func isAICard(card Card) bool {
+	return deref(card.Origin) == "ai"
+}
+
 func cardBelongsToBook(card Card, bookID string) bool {
 	if deref(card.SourceBookID) == bookID {
 		return true
@@ -44,7 +48,7 @@ func collectShareItems(book Book, highlights []Highlight, cards []Card) []BookSh
 	notesByQuote := map[string][]string{}
 	var loose []Card
 	for _, card := range cards {
-		if card.Type == "image" || card.Type == "character" {
+		if card.Type == "image" || card.Type == "character" || isAICard(card) {
 			continue
 		}
 		if !cardBelongsToBook(card, book.ID) {

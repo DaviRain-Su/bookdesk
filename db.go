@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -159,6 +160,12 @@ func migrate(d *sqlite.DB) error {
 		return err
 	}
 	if err := ensureColumn(d, "cards", "quote_page_label", "ALTER TABLE cards ADD COLUMN quote_page_label TEXT"); err != nil {
+		return err
+	}
+	if err := ensureColumn(d, "cards", "origin", "ALTER TABLE cards ADD COLUMN origin TEXT"); err != nil {
+		return err
+	}
+	if err := backfillAICardOrigins(d); err != nil {
 		return err
 	}
 
@@ -705,6 +712,98 @@ func setHighlightColor(id, color string) error {
 	return err
 }
 
+const settingAIOriginUndo = "migration.aiCardOriginUndo"
+
+// backfillAICardOrigins 给画布上 kind 为 ai 的旧卡片补 origin。
+// 78fe58a 曾按标题把读者笔记标成 ai。那个清除只跑一次，而且只处理画布上
+// 明确不是 ai 节点的笔记，不会因为卡片暂时不在画布上就清掉真正的 AI 卡。
+func backfillAICardOrigins(d *sqlite.DB) error {
+	rows, err := d.Query(context.Background(), "SELECT nodes_json FROM whiteboards")
+	if err != nil {
+		return err
+	}
+	seen := map[string]struct{}{}
+	readerNotes := map[string]struct{}{}
+	for _, row := range rows.Values {
+		raw := asString(row[0])
+		for _, id := range aiCardIDsInNodes(raw) {
+			seen[id] = struct{}{}
+		}
+		for _, id := range readerNoteCardIDs(raw) {
+			readerNotes[id] = struct{}{}
+		}
+	}
+	for id := range seen {
+		if _, err := d.Execute(context.Background(), `UPDATE cards SET origin = 'ai' WHERE id = ? AND (origin IS NULL OR origin = '')`, id); err != nil {
+			return err
+		}
+	}
+	done, err := getSettingDB(d, settingAIOriginUndo)
+	if err != nil {
+		return err
+	}
+	if done != nil && strings.TrimSpace(*done) == "1" {
+		return nil
+	}
+	for id := range readerNotes {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		if _, err := d.Execute(context.Background(), `UPDATE cards SET origin = NULL WHERE id = ? AND origin = 'ai' AND title IN ('AI 解释', '问 AI', 'AI 翻译') AND body LIKE '%问：%' AND body LIKE '%答：%'`, id); err != nil {
+			return err
+		}
+	}
+	return setSettingDB(d, settingAIOriginUndo, "1")
+}
+
+func readerNoteCardIDs(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var nodes []struct {
+		Data struct {
+			CardID string `json:"cardId"`
+			Kind   string `json:"kind"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(raw), &nodes); err != nil {
+		return nil
+	}
+	var ids []string
+	for _, node := range nodes {
+		id := strings.TrimSpace(node.Data.CardID)
+		if id == "" || node.Data.Kind == "ai" {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func aiCardIDsInNodes(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var nodes []struct {
+		Data struct {
+			CardID string `json:"cardId"`
+			Kind   string `json:"kind"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(raw), &nodes); err != nil {
+		return nil
+	}
+	var ids []string
+	for _, node := range nodes {
+		if node.Data.Kind == "ai" && strings.TrimSpace(node.Data.CardID) != "" {
+			ids = append(ids, node.Data.CardID)
+		}
+	}
+	return ids
+}
+
 // ---------- cards ----------
 
 func upsertCard(card Card) error {
@@ -723,11 +822,11 @@ func upsertCard(card Card) error {
 		quotePage = optStringArg(loc.PageLabel)
 	}
 	_, err = d.Execute(context.Background(),
-		`INSERT INTO cards (id, type, title, body, quote, quote_book_id, quote_cfi, quote_spine_index, quote_href, quote_char_offset, quote_page_label, image_rel_path, source_book_id, character_name, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET type = excluded.type, title = excluded.title, body = excluded.body, quote = excluded.quote, quote_book_id = excluded.quote_book_id, quote_cfi = excluded.quote_cfi, quote_spine_index = excluded.quote_spine_index, quote_href = excluded.quote_href, quote_char_offset = excluded.quote_char_offset, quote_page_label = excluded.quote_page_label, image_rel_path = excluded.image_rel_path, source_book_id = excluded.source_book_id, character_name = excluded.character_name, updated_at = excluded.updated_at`,
+		`INSERT INTO cards (id, type, title, body, quote, quote_book_id, quote_cfi, quote_spine_index, quote_href, quote_char_offset, quote_page_label, image_rel_path, source_book_id, character_name, origin, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET type = excluded.type, title = excluded.title, body = excluded.body, quote = excluded.quote, quote_book_id = excluded.quote_book_id, quote_cfi = excluded.quote_cfi, quote_spine_index = excluded.quote_spine_index, quote_href = excluded.quote_href, quote_char_offset = excluded.quote_char_offset, quote_page_label = excluded.quote_page_label, image_rel_path = excluded.image_rel_path, source_book_id = excluded.source_book_id, character_name = excluded.character_name, origin = excluded.origin, updated_at = excluded.updated_at`,
 		card.ID, card.Type, optStringArg(card.Title), optStringArg(card.Body), optStringArg(card.Quote), quoteBookID, quoteCFI, quoteSpineIndex, quoteHref, quoteCharOffset, quotePage,
-		optStringArg(card.ImageRelPath), optStringArg(card.SourceBookID), optStringArg(card.CharacterName), card.CreatedAt, card.UpdatedAt)
+		optStringArg(card.ImageRelPath), optStringArg(card.SourceBookID), optStringArg(card.CharacterName), optStringArg(card.Origin), card.CreatedAt, card.UpdatedAt)
 	return err
 }
 
@@ -737,7 +836,7 @@ func listCards() ([]Card, error) {
 		return nil, err
 	}
 	rows, err := d.Query(context.Background(),
-		"SELECT id, type, title, body, quote, quote_book_id, quote_cfi, quote_spine_index, quote_href, quote_char_offset, image_rel_path, source_book_id, character_name, created_at, updated_at, quote_page_label FROM cards ORDER BY created_at ASC")
+		"SELECT id, type, title, body, quote, quote_book_id, quote_cfi, quote_spine_index, quote_href, quote_char_offset, image_rel_path, source_book_id, character_name, created_at, updated_at, quote_page_label, origin FROM cards ORDER BY created_at ASC")
 	if err != nil {
 		return nil, err
 	}
@@ -764,6 +863,7 @@ func listCards() ([]Card, error) {
 			ImageRelPath:  asOptString(row[10]),
 			SourceBookID:  asOptString(row[11]),
 			CharacterName: asOptString(row[12]),
+			Origin:        asOptString(row[16]),
 			CreatedAt:     asInt(row[13]),
 			UpdatedAt:     asInt(row[14]),
 		})
@@ -905,6 +1005,15 @@ func deleteSetting(key string) error {
 }
 
 // deleteSettingsLike 按 LIKE 模式删除设置；pattern 里的 % _ \ 需要调用方自己转义。
+func settingLikeExists(pattern string) bool {
+	d, err := db()
+	if err != nil {
+		return false
+	}
+	rows, err := d.Query(context.Background(), `SELECT key FROM settings WHERE key LIKE ? ESCAPE '\' LIMIT 1`, pattern)
+	return err == nil && len(rows.Values) > 0
+}
+
 func deleteSettingsLike(pattern string) error {
 	d, err := db()
 	if err != nil {
@@ -940,6 +1049,17 @@ func chapterRows(query string, args ...any) ([]ChapterRangeRow, error) {
 		})
 	}
 	return out, nil
+}
+
+// chapterAt 是当前 spine 项的全文。spine 项不一定等于目录里的一章。
+func chapterAt(bookID string, spineIndex int64) (ChapterRangeRow, bool, error) {
+	rows, err := chapterRows(
+		"SELECT spine_index, href, text FROM book_text WHERE book_id = ? AND spine_index = ? LIMIT 1",
+		bookID, spineIndex)
+	if err != nil || len(rows) == 0 {
+		return ChapterRangeRow{}, false, err
+	}
+	return rows[0], true, nil
 }
 
 // chaptersBefore 是当前阅读位置之前的章节（不含当前章节）。

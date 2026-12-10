@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { RevealTarget } from "../../lib/reveal";
 import FindPopover from "../reader/FindPopover";
+import ExplainPopover from "../reader/ExplainPopover";
 import SelectionMenu from "../reader/SelectionMenu";
 import TocPopover from "../reader/TocPopover";
 import { useEpubReader } from "../reader/useEpubReader";
@@ -179,6 +180,13 @@ export function BookCard({ id, data: d, selected, children }: {
         ) : null}
         {reader.selection ? (
           <SelectionMenu selection={reader.selection} onAction={reader.runAction} />
+        ) : null}
+        {reader.explain ? (
+          <ExplainPopover
+            session={reader.explain}
+            onClose={reader.closeExplain}
+            onSave={reader.saveExplain}
+          />
         ) : null}
         {reader.hover ? (
           <div

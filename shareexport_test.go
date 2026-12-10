@@ -12,6 +12,255 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
+func TestReaderAuthoredAskCardStaysANote(t *testing.T) {
+	bookID := "book-legacy"
+	book := Book{ID: bookID, Title: "测试书"}
+	reader := Card{
+		ID: "reader", Type: "text", Title: strPtr("问 AI"), Quote: strPtr("河上有船"),
+		Body:         strPtr("问：这段怎么读\n\n答：我自己的想法"),
+		SourceBookID: &bookID, CreatedAt: 1,
+	}
+	items := collectShareItems(book, nil, []Card{reader})
+	if len(items) != 1 || !strings.Contains(items[0].Note, "我自己的想法") {
+		t.Fatalf("reader card was treated as an AI card: %+v", items)
+	}
+	if isAICard(reader) || isAICard(Card{Title: strPtr("AI 解释"), Body: strPtr("问：a\n答：b")}) || isAICard(Card{Body: strPtr("问：a\n答：b")}) {
+		t.Fatal("title or 问答 body still counts as an AI card")
+	}
+	origin := "ai"
+	if !isAICard(Card{Title: strPtr("读书笔记"), Origin: &origin}) {
+		t.Fatal("renamed card with origin=ai was not recognized")
+	}
+}
+
+func TestAICardOriginRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatal(err)
+	}
+	origin := "ai"
+	saved, err := (Notes{}).SaveCard(context.Background(), SaveCardInput{
+		Type: "text", Title: strPtr("AI 解释"), Body: strPtr("问：解释\n\n答：回答"),
+		Quote: strPtr("一句"), SourceBookID: strPtr("book-rt"), Origin: &origin,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deref(saved.Origin) != "ai" {
+		t.Fatalf("save did not keep origin: %+v", saved.Origin)
+	}
+	cards, err := listCards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *Card
+	for i := range cards {
+		if cards[i].ID == saved.ID {
+			found = &cards[i]
+		}
+	}
+	if found == nil || deref(found.Origin) != "ai" {
+		t.Fatalf("origin was not read back: %+v", cards)
+	}
+	d, err := db()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Execute(context.Background(),
+		`INSERT INTO cards (id, type, title, body, created_at, updated_at) VALUES (?, 'text', ?, ?, 1, 1)`,
+		"legacy-row", "读书笔记", "后来改过标题的回答"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Execute(context.Background(),
+		`INSERT INTO cards (id, type, title, body, created_at, updated_at) VALUES (?, 'text', '问 AI', ?, 1, 1)`,
+		"reader-row", "问：读者的问题\n\n答：读者自己写的"); err != nil {
+		t.Fatal(err)
+	}
+	nodes := `[{"id":"n1","data":{"kind":"ai","cardId":"legacy-row"}},{"id":"n2","data":{"kind":"text","cardId":"reader-row"}}]`
+	if err := saveBoard(BoardData{ID: "board-legacy", Name: "画布", NodesJSON: nodes, UpdatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := backfillAICardOrigins(d); err != nil {
+		t.Fatal(err)
+	}
+	if err := backfillAICardOrigins(d); err != nil {
+		t.Fatal(err)
+	}
+	cards, err = listCards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy, reader *Card
+	for i := range cards {
+		switch cards[i].ID {
+		case "legacy-row":
+			legacy = &cards[i]
+		case "reader-row":
+			reader = &cards[i]
+		}
+	}
+	if legacy == nil || deref(legacy.Origin) != "ai" {
+		t.Fatalf("canvas ai node was not backfilled: %+v", legacy)
+	}
+	if reader == nil || deref(reader.Origin) != "" {
+		t.Fatalf("reader card was rewritten: %+v", reader)
+	}
+}
+
+func TestAIOriginUndoRunsOnceAndKeepsCardsOffTheCanvas(t *testing.T) {
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "问：旧问题\n\n答：旧回答"
+	insert := func(id, title, origin string) {
+		t.Helper()
+		if _, err := d.Execute(context.Background(),
+			`INSERT INTO cards (id, type, title, body, quote, origin, source_book_id, created_at, updated_at) VALUES (?, 'text', ?, ?, ?, ?, 'book-undo', 1, 1)`,
+			id, title, body, "引文"+id, origin); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("off-board", "AI 解释", "ai")
+	insert("unsaved", "AI 解释", "ai")
+	insert("on-canvas", "AI 解释", "ai")
+	insert("reader-note", "问 AI", "ai")
+	insert("renamed-note", "读书笔记", "ai")
+	if err := saveBoard(BoardData{ID: "empty", Name: "空", NodesJSON: "[]", UpdatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveBoard(BoardData{
+		ID: "ai-board", Name: "画布", UpdatedAt: 1,
+		NodesJSON: `[{"id":"a","data":{"kind":"ai","cardId":"on-canvas"}}]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveBoard(BoardData{
+		ID: "notes", Name: "笔记", UpdatedAt: 1,
+		NodesJSON: `[{"id":"r","data":{"kind":"text","cardId":"reader-note"}},{"id":"n","data":{"kind":"text","cardId":"renamed-note"}}]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 空库打开时迁移已经记过「做过了」。这里模拟升级一台已经有卡片的旧库。
+	if err := deleteSetting(settingAIOriginUndo); err != nil {
+		t.Fatal(err)
+	}
+	if err := backfillAICardOrigins(d); err != nil {
+		t.Fatal(err)
+	}
+	originOf := func(id string) string {
+		t.Helper()
+		cards, err := listCards()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, card := range cards {
+			if card.ID == id {
+				return deref(card.Origin)
+			}
+		}
+		t.Fatalf("missing card %s", id)
+		return ""
+	}
+	if originOf("off-board") != "ai" || originOf("unsaved") != "ai" || originOf("on-canvas") != "ai" {
+		t.Fatal("an AI card that is not a reader note lost its marker")
+	}
+	if originOf("reader-note") != "" {
+		t.Fatal("a reader note mis-tagged by the old heuristic was not restored")
+	}
+	if originOf("renamed-note") != "ai" {
+		t.Fatal("a renamed card was cleared with the old heuristic")
+	}
+	book := Book{ID: "book-undo", Title: "书"}
+	cards, err := listCards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := collectShareItems(book, nil, cards)
+	exported := map[string]bool{}
+	for _, item := range items {
+		exported[item.ID] = true
+	}
+	for _, id := range []string{"card:off-board", "card:unsaved", "card:on-canvas", "card:renamed-note"} {
+		if exported[id] {
+			t.Fatalf("%s was exported as a reader note: %+v", id, items)
+		}
+	}
+	if !exported["card:reader-note"] {
+		t.Fatalf("restored reader note was not exported: %+v", items)
+	}
+	if err := deleteBoard("ai-board"); err != nil {
+		t.Fatal(err)
+	}
+	if err := backfillAICardOrigins(d); err != nil {
+		t.Fatal(err)
+	}
+	if originOf("on-canvas") != "ai" || originOf("off-board") != "ai" || originOf("unsaved") != "ai" {
+		t.Fatal("deleting the canvas or running startup again cleared an AI card")
+	}
+	insert("late-reader", "问 AI", "ai")
+	if err := saveBoard(BoardData{
+		ID: "late", Name: "后来", UpdatedAt: 2,
+		NodesJSON: `[{"id":"l","data":{"kind":"text","cardId":"late-reader"}}]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := backfillAICardOrigins(d); err != nil {
+		t.Fatal(err)
+	}
+	if originOf("late-reader") != "ai" {
+		t.Fatal("the one-time undo ran again on the next startup")
+	}
+}
+
+func TestAICardsStayOutOfShareExport(t *testing.T) {
+	origin := "ai"
+	bookID := "book-ai"
+	book := Book{ID: bookID, Title: "测试书"}
+	highlights := []Highlight{{
+		ID: "h1", BookID: bookID, Text: "河上有船", Color: "yellow", CreatedAt: 1,
+	}}
+	cards := []Card{
+		{
+			ID: "ai1", Type: "text", Title: strPtr("AI 解释"), Quote: strPtr("河上有船"),
+			Body: strPtr("问：解释这段文字\n\n答：凶手其实是管家"), SourceBookID: &bookID,
+			Origin: &origin, CreatedAt: 2,
+		},
+		{
+			ID: "mine", Type: "text", Quote: strPtr("河上有船"), Body: strPtr("我自己的笔记"),
+			SourceBookID: &bookID, CreatedAt: 3,
+		},
+	}
+	items := collectShareItems(book, highlights, cards)
+	if len(items) != 1 {
+		t.Fatalf("AI card should not become its own passage: %+v", items)
+	}
+	if strings.Contains(items[0].Note, "管家") || strings.Contains(items[0].Note, "问：") {
+		t.Fatalf("AI answer was exported as a reader note: %+v", items[0])
+	}
+	if !strings.Contains(items[0].Note, "我自己的笔记") {
+		t.Fatalf("reader note was dropped with the AI card: %+v", items[0])
+	}
+}
+
 func TestCollectShareItemsAndSelection(t *testing.T) {
 	author := "曹雪芹"
 	note := "这是私密的想法不要出现"

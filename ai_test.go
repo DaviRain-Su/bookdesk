@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -170,7 +172,7 @@ func TestPostMessagesStreamDetailedEffort(t *testing.T) {
 	var gotTokens int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			MaxTokens    int64  `json:"max_tokens"`
+			MaxTokens    int64 `json:"max_tokens"`
 			OutputConfig struct {
 				Effort string `json:"effort"`
 			} `json:"output_config"`
@@ -306,6 +308,9 @@ func TestSelectionSystemPromptPerMode(t *testing.T) {
 	if !strings.Contains(explain, "解释") || !strings.Contains(explain, "不超过 200 字") {
 		t.Fatalf("explain prompt missing instruction: %s", explain)
 	}
+	if !strings.Contains(explain, "不得透露") || !strings.Contains(explain, "先验知识") {
+		t.Fatalf("explain prompt missing spoiler guard: %s", explain)
+	}
 	translate := selectionSystemPrompt("translate", "论语", false)
 	if !strings.Contains(translate, "翻译") {
 		t.Fatalf("translate prompt missing instruction: %s", translate)
@@ -326,7 +331,983 @@ func TestSelectionSystemPromptDetailed(t *testing.T) {
 	if strings.Contains(ask, "不超过 200 字") || !strings.Contains(ask, "长度不限") {
 		t.Fatalf("detailed ask should drop the length cap: %s", ask)
 	}
-	if translate := selectionSystemPrompt("translate", "论语", true); !strings.Contains(translate, "翻译") {
-		t.Fatalf("detailed translate should keep the translation prompt: %s", translate)
+	if translate := selectionSystemPrompt("translate", "论语", true); !strings.Contains(translate, "翻译") || !strings.Contains(translate, "不得透露") {
+		t.Fatalf("detailed translate should keep the translation prompt and the spoiler guard: %s", translate)
 	}
+}
+
+func TestReadThroughPageStopsBeforeLaterText(t *testing.T) {
+	const marker = "SECRET_ENDING_TOKEN_7f3a9c"
+	chapter := "本章开头已经读过。当前页可见的文字在这里。" + marker + "后文。"
+	got, ok := readThroughPage(chapter, "当前页可见的文字在这里。", maxGuardedBytes)
+	if !ok {
+		t.Fatal("expected to locate the visible page")
+	}
+	if !strings.Contains(got, "本章开头已经读过") {
+		t.Fatalf("earlier chapter text missing: %s", got)
+	}
+	if strings.Contains(got, marker) {
+		t.Fatalf("later text leaked into the guarded prefix: %s", got)
+	}
+}
+
+func TestReadThroughPageIgnoresPunctuationAndStops(t *testing.T) {
+	const marker = "SECRET_ENDING_TOKEN_7f3a9c"
+	chapter := "开头。他说：「当前页可见的文字，在这里。」" + marker
+	got, ok := readThroughPage(chapter, "当前页可见的文字在这里", maxGuardedBytes)
+	if !ok {
+		t.Fatal("punctuation differences should still locate the page")
+	}
+	if strings.Contains(got, marker) {
+		t.Fatalf("punctuation-tolerant match leaked later text: %s", got)
+	}
+	if !strings.Contains(got, "开头") {
+		t.Fatalf("missing text before the page: %s", got)
+	}
+}
+
+func TestReadThroughPageUnknownVisibleDoesNotSendChapter(t *testing.T) {
+	_, ok := readThroughPage("整章都是后文 SECRET_ENDING_TOKEN_7f3a9c", "这一页上的另一句话", maxGuardedBytes)
+	if ok {
+		t.Fatal("an unlocated page must not return the rest of the chapter")
+	}
+}
+
+func TestReadThroughPageCapsWithoutPassingThePage(t *testing.T) {
+	const marker = "SECRET_ENDING_TOKEN_7f3a9c"
+	chapter := strings.Repeat("甲", 5000) + "页尾可见。" + marker
+	got, ok := readThroughPage(chapter, "页尾可见。", maxGuardedBytes)
+	if !ok {
+		t.Fatal("expected to locate the page")
+	}
+	if strings.Contains(got, marker) {
+		t.Fatal("byte cap crossed the page end")
+	}
+	if !strings.Contains(got, "页尾可见") {
+		t.Fatalf("cap dropped the visible page: %s", got)
+	}
+	if len(got) > maxGuardedBytes {
+		t.Fatalf("guarded prefix longer than the cap: %d", len(got))
+	}
+}
+
+// 泄密探针：阅读位置之后埋一个标记，默认请求体里不能出现它。
+// 同一章后半和更后的 spine 都要挡住；本章开头到当前页的文字要在。
+func TestLeakProbeMarkerAbsentFromRequest(t *testing.T) {
+	const (
+		laterInChapter = "SECRET_ENDING_TOKEN_7f3a9c"
+		laterChapter   = "LATER_CHAPTER_TOKEN_b21e"
+	)
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+
+	if err := insertBook(Book{
+		ID:          "book-leak",
+		Title:       "防剧透测试",
+		EpubRelPath: "books/book-leak/book.epub",
+		ImportedAt:  nowSeconds(),
+	}); err != nil {
+		t.Fatalf("insertBook: %v", err)
+	}
+	if err := insertChapters("book-leak", []ChapterRow{
+		{SpineIndex: 0, Href: "ch1.xhtml", Text: "第一章开头。同一句话在前面出现过。"},
+		{SpineIndex: 1, Href: "ch2.xhtml", Text: "本章开头已经读过的背景。当前页可见的文字在这里。" + laterInChapter + "这是本章后文。"},
+		{SpineIndex: 2, Href: "ch3.xhtml", Text: "第三章 " + laterChapter + " 结局。"},
+	}); err != nil {
+		t.Fatalf("insertChapters: %v", err)
+	}
+
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"解释\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	if err := setSetting(settingEngine, engineOpenAI); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingOpenAIBase, srv.URL+"/v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingOpenAIModel, "leak-model"); err != nil {
+		t.Fatal(err)
+	}
+	prevKey := openAICompatKeyReader
+	openAICompatKeyReader = func() *string { return nil }
+	defer func() { openAICompatKeyReader = prevKey }()
+
+	reply, err := (Ai{}).Ask(context.Background(), SelectionAskInput{
+		BookID:            "book-leak",
+		BookTitle:         "防剧透测试",
+		Mode:              "explain",
+		Selection:         "当前页可见的文字",
+		VisibleText:       "当前页可见的文字在这里。",
+		CurrentSpineIndex: 1,
+		AllowFuture:       false,
+		TurnID:            "turn-leak",
+		SessionKey:        "leak-session",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reply.OK {
+		t.Fatalf("ask failed before the probe could read the payload: %+v", reply)
+	}
+	payload := string(body)
+	if payload == "" {
+		t.Fatal("provider sent no request body")
+	}
+	if strings.Contains(payload, laterInChapter) {
+		t.Fatalf("request payload leaked text after the page: %s", payload)
+	}
+	if strings.Contains(payload, laterChapter) {
+		t.Fatalf("request payload leaked a later chapter: %s", payload)
+	}
+	if !strings.Contains(payload, "本章开头已经读过的背景") {
+		t.Fatalf("request payload dropped text before the page: %s", payload)
+	}
+	if !strings.Contains(payload, "当前页可见的文字") {
+		t.Fatalf("request payload dropped the visible page: %s", payload)
+	}
+	if !strings.Contains(payload, "不得透露") {
+		t.Fatalf("request payload missing the spoiler instruction: %s", payload)
+	}
+}
+
+func TestBuiltinEngineDoesNotCallOpenAI(t *testing.T) {
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	if err := setSetting(settingEngine, "builtin"); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	if err := setSetting(settingBaseURL, srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	reply := streamHTTP(context.Background(), "", "turn-builtin", "sys", "hi", "", "low", 100, false)
+	if called {
+		t.Fatal("builtin engine without an API key must not call the network")
+	}
+	if reply.OK || !strings.Contains(reply.Message, "API Key") {
+		t.Fatalf("expected the Anthropic missing-key reply, got %+v", reply)
+	}
+}
+
+func TestWholeChapterVisibleTextDoesNotSendTheEnding(t *testing.T) {
+	const marker = "MARKER_CHAPTER_END_凶手其实是管家"
+	opening := strings.Repeat("甲", 400) + "页首普通内容。"
+	chapter := opening + strings.Repeat("乙", 2000) + marker
+	got, ok := readThroughPage(chapter, chapter, maxGuardedBytes)
+	if !ok {
+		t.Fatal("expected a guarded prefix from the start of the chapter")
+	}
+	if strings.Contains(got, marker) {
+		t.Fatalf("whole-chapter visible text anchored at the ending: %q", got[len(got)-40:])
+	}
+	if !strings.Contains(got, "甲") {
+		t.Fatalf("lost the chapter opening: %q", got)
+	}
+	excerpt := visiblePageExcerpt(chapter)
+	if strings.Contains(excerpt, marker) {
+		t.Fatalf("visible page excerpt kept the ending: len=%d", len(excerpt))
+	}
+	if len(excerpt) > maxTrustedPageBytes {
+		t.Fatalf("visible excerpt longer than one page: %d", len(excerpt))
+	}
+}
+
+func TestReadThroughPageDoesNotIncludeTheNextRune(t *testing.T) {
+	got, ok := readThroughPage("可见页到此。密MARKER", "可见页到此。", maxGuardedBytes)
+	if !ok || !strings.Contains(got, "可见页到此。") || strings.Contains(got, "密") || strings.Contains(got, "MARKER") {
+		t.Fatalf("next rune leaked: ok=%v %q", ok, got)
+	}
+}
+
+func TestReadThroughPageTailOutsideTheWindowDoesNotReachChapterEnd(t *testing.T) {
+	const marker = "SECRET_FAR_TAIL"
+	head := strings.Repeat("页", 40)
+	tail := strings.Repeat("尾", 40)
+	chapter := head + strings.Repeat("中", 4000) + marker + tail
+	visible := head + "省略" + tail
+	got, ok := readThroughPage(chapter, visible, maxGuardedBytes)
+	if !ok {
+		t.Fatal("expected the page-start anchor")
+	}
+	if strings.Contains(got, marker) || strings.Contains(got, tail) {
+		t.Fatalf("page-end search reached the chapter ending: %q", got)
+	}
+	if !strings.Contains(got, head) {
+		t.Fatalf("lost the page start: %q", got)
+	}
+}
+
+func TestExplainFollowUpKeepsTheQuestion(t *testing.T) {
+	_, follow := selectionUserMessage(SelectionAskInput{
+		Mode: "explain", BookTitle: "书", Selection: "一句", Question: "FOLLOWUPQ_读者的追问",
+		VisibleText: "一句",
+	})
+	if !strings.Contains(follow, "FOLLOWUPQ_读者的追问") || strings.Contains(follow, "请解释这段文字。") {
+		t.Fatalf("follow-up was replaced by the fixed explain prompt: %s", follow)
+	}
+	_, first := selectionUserMessage(SelectionAskInput{
+		Mode: "explain", BookTitle: "书", Selection: "一句", Question: "解释这段文字",
+		VisibleText: "一句",
+	})
+	if !strings.Contains(first, "请解释这段文字。") {
+		t.Fatalf("first explain lost its prompt: %s", first)
+	}
+}
+
+func TestSessionHistoryDoesNotReplayFutureContext(t *testing.T) {
+	const marker = "FUTURE_CHAPTER_MARKER_b21e"
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	if err := insertBook(Book{
+		ID: "book-hist", Title: "书", EpubRelPath: "books/book-hist/book.epub", ImportedAt: nowSeconds(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertChapters("book-hist", []ChapterRow{
+		{SpineIndex: 0, Href: "c1.xhtml", Text: "第一章没有标记。"},
+		{SpineIndex: 1, Href: "c2.xhtml", Text: "当前页可见的文字。"},
+		{SpineIndex: 2, Href: "c3.xhtml", Text: "选区原句在这里" + marker},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"第%d答\"}}]}\n\n", len(bodies))
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	if err := setSetting(settingEngine, engineOpenAI); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingOpenAIBase, srv.URL+"/v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingOpenAIModel, "hist-model"); err != nil {
+		t.Fatal(err)
+	}
+	prev := openAICompatKeyReader
+	openAICompatKeyReader = func() *string { return nil }
+	defer func() { openAICompatKeyReader = prev }()
+	session := "hist-same-selection"
+	builtinForget(session)
+	base := SelectionAskInput{
+		BookID: "book-hist", BookTitle: "书", Mode: "explain",
+		Selection: "选区原句在这里", VisibleText: "当前页可见的文字。",
+		CurrentSpineIndex: 1, TurnID: "turn-hist-1", SessionKey: session,
+		AllowFuture: true,
+	}
+	first, err := (Ai{}).Ask(context.Background(), base)
+	if err != nil || !first.OK {
+		t.Fatalf("first ask: %v %+v", err, first)
+	}
+	if len(bodies) == 0 || !strings.Contains(bodies[0], marker) {
+		t.Fatalf("allow-future request should include the later marker: %v", bodies)
+	}
+	base.AllowFuture = false
+	base.TurnID = "turn-hist-2"
+	second, err := (Ai{}).Ask(context.Background(), base)
+	if err != nil || !second.OK {
+		t.Fatalf("second ask: %v %+v", err, second)
+	}
+	if len(bodies) < 2 {
+		t.Fatal("second request was not sent")
+	}
+	if strings.Contains(bodies[1], marker) {
+		t.Fatalf("session history replayed later text: %s", bodies[1])
+	}
+	if strings.Contains(bodies[1], "第1答") {
+		t.Fatalf("turning off later chapters kept the previous answer: %s", bodies[1])
+	}
+}
+
+func TestLargePageIsNotCutByTheByteCap(t *testing.T) {
+	page := strings.Repeat("字", 1080)
+	if len(page) < 3000 {
+		t.Fatalf("fixture is not a large page: %d", len(page))
+	}
+	if got := pageNeedle(page); got != page {
+		t.Fatalf("large page was cut: %d vs %d", len(got), len(page))
+	}
+}
+
+func TestChapterSizedVisibleTextStopsAtParagraphs(t *testing.T) {
+	parts := make([]string, 20)
+	for i := range parts {
+		parts[i] = fmt.Sprintf("第%d段普通内容。", i+1)
+	}
+	parts[6] += strings.Repeat("甲", 2500)
+	visible := strings.Join(parts, "\n")
+	if len(visible) <= maxTrustedPageBytes {
+		t.Fatalf("fixture is not chapter-sized: %d", len(visible))
+	}
+	excerpt := pageNeedle(visible)
+	if strings.Contains(excerpt, "第7段") || strings.Contains(excerpt, "第10段") {
+		t.Fatalf("chapter payload passed paragraph 6: %s", excerpt)
+	}
+	if !strings.Contains(excerpt, "第1段") || !strings.Contains(excerpt, "第6段") {
+		t.Fatalf("lost the opening paragraphs: %s", excerpt)
+	}
+}
+
+func TestChatMemoryOmitsPageContext(t *testing.T) {
+	const marker = "SECRET_CONTEXT_MARKER"
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertBook(Book{
+		ID: "book-chat", Title: "书", EpubRelPath: "books/book-chat/book.epub", ImportedAt: nowSeconds(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertChapters("book-chat", []ChapterRow{
+		{SpineIndex: 0, Href: "c.xhtml", Text: "当前页普通文字。SECRET_CONTEXT_MARKER后面。"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"第%d答\"}}]}\n\n", len(bodies))
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	if err := setSetting(settingEngine, engineOpenAI); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingOpenAIBase, srv.URL+"/v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingOpenAIModel, "chat-model"); err != nil {
+		t.Fatal(err)
+	}
+	prev := openAICompatKeyReader
+	openAICompatKeyReader = func() *string { return nil }
+	defer func() { openAICompatKeyReader = prev }()
+	base := ChatInput{
+		BookID: "book-chat", BookTitle: "书", CharacterName: "甲",
+		Question: "你是谁", VisibleText: "当前页普通文字。" + marker,
+		CurrentSpineIndex: 0, TurnID: "turn-chat-1", SessionKey: "chat:book-chat:甲",
+	}
+	first, err := (Ai{}).Chat(context.Background(), base)
+	if err != nil || !first.OK {
+		t.Fatalf("first chat: %v %+v", err, first)
+	}
+	base.VisibleText = "当前页普通文字。"
+	base.TurnID = "turn-chat-2"
+	base.Question = "再说一次"
+	second, err := (Ai{}).Chat(context.Background(), base)
+	if err != nil || !second.OK {
+		t.Fatalf("second chat: %v %+v", err, second)
+	}
+	if len(bodies) < 2 || strings.Contains(bodies[1], marker) {
+		t.Fatalf("chat memory replayed page context: %v", bodies)
+	}
+	if !strings.Contains(bodies[1], "第1答") {
+		t.Fatalf("chat follow-up lost the previous answer: %s", bodies[1])
+	}
+}
+
+func TestBindReadingSessionForgetsAgentMemory(t *testing.T) {
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatal(err)
+	}
+	agent := &acpAgent{sessions: map[string]string{}, command: "fake-agent"}
+	acpKillMu.Lock()
+	prevAgent := acpCurrent
+	acpCurrent = agent
+	acpKillMu.Unlock()
+	defer func() {
+		acpKillMu.Lock()
+		acpCurrent = prevAgent
+		acpKillMu.Unlock()
+	}()
+	base := "chat:book:alice"
+	readingSessionMu.Lock()
+	delete(lastScopedSession, base)
+	readingSessionMu.Unlock()
+	future := scopedReadingKey(base, 3, true)
+	agent.sessions[future] = "agent-session"
+	builtinRemember(future, "问", "SPOILER_ANSWER")
+	if err := setSetting(settingPiPrefix+"\x1f"+future, "pi-session"); err != nil {
+		t.Fatal(err)
+	}
+	if got := bindReadingSession(base, "", 3, true, ""); got != future {
+		t.Fatalf("future key = %q", got)
+	}
+	here := bindReadingSession(base, "", 3, false, "")
+	if here == future {
+		t.Fatal("turning off later chapters kept the same agent session")
+	}
+	if cachedSession(agent, future) != "" {
+		t.Fatal("ACP session was not forgotten")
+	}
+	if len(builtinSession(future)) != 0 {
+		t.Fatal("builtin answer was not forgotten")
+	}
+	if storedSessionID(nativePi, future) != "" {
+		t.Fatal("native session was not forgotten")
+	}
+}
+
+func TestScopedReadingKeyIncludesChapter(t *testing.T) {
+	if scopedReadingKey("same-base", 0, false) == scopedReadingKey("same-base", 2, false) {
+		t.Fatal("backend session key ignored the chapter")
+	}
+}
+
+func TestChatAcrossChaptersDoesNotShareMemory(t *testing.T) {
+	bodies := openChatFixture(t, "book-ch", []ChapterRow{
+		{SpineIndex: 0, Href: "c0.xhtml", Text: "第一章开头。"},
+		{SpineIndex: 2, Href: "c2.xhtml", Text: "第三章开头。"},
+	})
+	base := ChatInput{
+		BookID: "book-ch", BookTitle: "书", CharacterName: "甲",
+		Question: "你是谁", VisibleText: "第一章开头。",
+		CurrentSpineIndex: 0, TurnID: "turn-ch-1", SessionKey: "chat:book-ch:甲",
+	}
+	if reply, err := (Ai{}).Chat(context.Background(), base); err != nil || !reply.OK {
+		t.Fatalf("first chat: %v %+v", err, reply)
+	}
+	base.CurrentSpineIndex = 2
+	base.VisibleText = "第三章开头。"
+	base.TurnID = "turn-ch-2"
+	base.Question = "再说一次"
+	if reply, err := (Ai{}).Chat(context.Background(), base); err != nil || !reply.OK {
+		t.Fatalf("second chat: %v %+v", err, reply)
+	}
+	if len(*bodies) < 2 || strings.Contains((*bodies)[1], "第1答") {
+		t.Fatalf("another chapter reused the previous answer: %v", *bodies)
+	}
+}
+
+func TestSameChapterPageBackForgetsLaterMemory(t *testing.T) {
+	early := "第一页开头普通句子。"
+	late := "LATEINCH2这一页在后面。"
+	chapter := early + strings.Repeat("间", 120) + late
+	bodies := openChatFixture(t, "book-page", []ChapterRow{
+		{SpineIndex: 0, Href: "c.xhtml", Text: chapter},
+	})
+	base := ChatInput{
+		BookID: "book-page", BookTitle: "书", CharacterName: "甲",
+		Question: "你是谁", VisibleText: late,
+		CurrentSpineIndex: 0, TurnID: "turn-page-1", SessionKey: "chat:book-page:甲",
+	}
+	if reply, err := (Ai{}).Chat(context.Background(), base); err != nil || !reply.OK {
+		t.Fatalf("late page: %v %+v", err, reply)
+	}
+	base.VisibleText = early
+	base.TurnID = "turn-page-2"
+	base.Question = "回到前面"
+	if reply, err := (Ai{}).Chat(context.Background(), base); err != nil || !reply.OK {
+		t.Fatalf("early page: %v %+v", err, reply)
+	}
+	if len(*bodies) < 2 || strings.Contains((*bodies)[1], "第1答") || strings.Contains((*bodies)[1], "LATEINCH2") {
+		t.Fatalf("paging back reused the later page: %v", *bodies)
+	}
+}
+
+func TestRestartDropsASessionPastTheCurrentPage(t *testing.T) {
+	early := "第一页开头普通句子。"
+	late := "LATEINCH2这一页在后面。"
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertBook(Book{
+		ID: "book-restart", Title: "书", EpubRelPath: "books/book-restart/book.epub", ImportedAt: nowSeconds(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertChapters("book-restart", []ChapterRow{
+		{SpineIndex: 0, Href: "c.xhtml", Text: early + strings.Repeat("间", 120) + late},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	agent := &acpAgent{sessions: map[string]string{}, command: "fake-agent"}
+	acpKillMu.Lock()
+	prevAgent := acpCurrent
+	acpCurrent = agent
+	acpKillMu.Unlock()
+	defer func() {
+		acpKillMu.Lock()
+		acpCurrent = prevAgent
+		acpKillMu.Unlock()
+	}()
+	base := "ask:book-restart:0:here:abc"
+	readingSessionMu.Lock()
+	delete(lastScopedSession, base)
+	readingSessionMu.Unlock()
+	scoped := bindReadingSession(base, "book-restart", 0, false, late)
+	agent.sessions[scoped] = "late-session"
+	if err := setSetting(settingPiPrefix+"\x1f"+scoped, "pi-late"); err != nil {
+		t.Fatal(err)
+	}
+	readingSessionMu.Lock()
+	delete(lastScopedSession, base)
+	readingSessionMu.Unlock()
+	if got := bindReadingSession(base, "book-restart", 0, false, early); got != scoped {
+		t.Fatalf("page back changed the chapter key: %q", got)
+	}
+	if cachedSession(agent, scoped) != "" || storedSessionID(nativePi, scoped) != "" {
+		t.Fatal("restart loaded a session from a later page")
+	}
+}
+
+func openChatFixture(t *testing.T, bookID string, chapters []ChapterRow) *[]string {
+	t.Helper()
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertBook(Book{
+		ID: bookID, Title: "书", EpubRelPath: "books/" + bookID + "/book.epub", ImportedAt: nowSeconds(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertChapters(bookID, chapters); err != nil {
+		t.Fatal(err)
+	}
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"第%d答\"}}]}\n\n", len(bodies))
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	if err := setSetting(settingEngine, engineOpenAI); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingOpenAIBase, srv.URL+"/v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingOpenAIModel, "chat-model"); err != nil {
+		t.Fatal(err)
+	}
+	prev := openAICompatKeyReader
+	openAICompatKeyReader = func() *string { return nil }
+	t.Cleanup(func() { openAICompatKeyReader = prev })
+	return &bodies
+}
+
+func TestSingleLineVisiblePageIsNotCutIntoSentences(t *testing.T) {
+	var b strings.Builder
+	for i := 1; i <= 20; i++ {
+		if i > 1 {
+			b.WriteByte(' ')
+		}
+		fmt.Fprintf(&b, "第%d句是这一页能看见的普通内容。", i)
+	}
+	b.WriteString(" PAGEENDMARK")
+	visible := b.String()
+	if strings.Contains(visible, "\n") {
+		t.Fatal("fixture has a newline")
+	}
+	if len(visible) > maxTrustedPageBytes {
+		t.Fatalf("fixture is longer than one page: %d", len(visible))
+	}
+	got := pageNeedle(visible)
+	if !strings.Contains(got, "第14句") || !strings.Contains(got, "第20句") || !strings.Contains(got, "PAGEENDMARK") {
+		t.Fatalf("single-line page was truncated to %d bytes: %q", len(got), got)
+	}
+}
+
+func TestManyShortParagraphsAreNotTrustedAsOnePage(t *testing.T) {
+	parts := make([]string, 40)
+	for i := range parts {
+		parts[i] = fmt.Sprintf("第%d段。", i+1)
+	}
+	visible := strings.Join(parts, "\n")
+	if len(visible) > maxTrustedPageBytes {
+		t.Fatalf("fixture should stay under the byte cap: %d", len(visible))
+	}
+	excerpt := pageNeedle(visible)
+	if strings.Contains(excerpt, "第7段") || strings.Contains(excerpt, "第41段") {
+		t.Fatalf("short chapter was trusted whole: %s", excerpt)
+	}
+	if !strings.Contains(excerpt, "第1段") || !strings.Contains(excerpt, "第6段") {
+		t.Fatalf("lost the first page of paragraphs: %s", excerpt)
+	}
+}
+
+func TestLocateVisibleAcceptsConvertedHanAndHeadFallback(t *testing.T) {
+	page := "页首锚点一二三四五六七八九十甲乙丙丁戊己庚辛壬癸"
+	if utf8.RuneCountInString(page) < 24 {
+		t.Fatalf("page head is shorter than the fallback: %d", utf8.RuneCountInString(page))
+	}
+	chapter := "第一页开头是书。" + page + strings.Repeat("中", 30) + "LATEINCH2后页。"
+	start, ok := locateVisible(chapter, "第一页开头是書。")
+	if !ok || start != 0 {
+		t.Fatalf("traditional page did not locate in the simplified chapter: %d %v", start, ok)
+	}
+	traditionalChapter := "第一页开头是書。后面还有正文。"
+	simplifiedPage, simplifiedOK := locateVisible(traditionalChapter, "第一页开头是书。")
+	if !simplifiedOK || simplifiedPage != 0 {
+		t.Fatalf("simplified page did not locate in the traditional chapter: %d %v", simplifiedPage, simplifiedOK)
+	}
+	head := firstRunes(page, 24)
+	got, ok := locateVisible(chapter, head+"不在章节里的尾巴")
+	if !ok {
+		t.Fatal("24 rune head should still locate the page")
+	}
+	full, fullOK := locateVisible(chapter, page)
+	if !fullOK || got != full {
+		t.Fatalf("head fallback moved the page: head=%d full=%d ok=%v", got, full, fullOK)
+	}
+}
+
+func TestSamePositionKeepsTheSession(t *testing.T) {
+	dir := openReadingBook(t, "book-same", "第一页开头普通句子。"+strings.Repeat("中", 40)+"LATEINCH2后页。")
+	_ = dir
+	base := "chat:book-same:甲"
+	clearReadingBase(base)
+	page := "第一页开头普通句子。"
+	scoped := bindReadingSession(base, "book-same", 0, false, page)
+	builtinRemember(scoped, "问", "第1答")
+	if got := bindReadingSession(base, "book-same", 0, false, page); got != scoped {
+		t.Fatalf("same page changed the key: %q", got)
+	}
+	if len(builtinSession(scoped)) == 0 {
+		t.Fatal("asking again at the same position cleared the session")
+	}
+}
+
+func TestPageBackThenForwardKeepsTheNewSession(t *testing.T) {
+	early := "第一页开头普通句子。"
+	mid := "中间这一页普通内容。"
+	late := "LATEINCH2这一页在后面。"
+	openReadingBook(t, "book-forward", early+strings.Repeat("中", 40)+mid+strings.Repeat("间", 40)+late)
+	base := "chat:book-forward:甲"
+	clearReadingBase(base)
+	scoped := bindReadingSession(base, "book-forward", 0, false, late)
+	if got := bindReadingSession(base, "book-forward", 0, false, early); got != scoped {
+		t.Fatalf("page back changed the key: %q", got)
+	}
+	builtinRemember(scoped, "问", "EARLYANS")
+	if got := bindReadingSession(base, "book-forward", 0, false, mid); got != scoped {
+		t.Fatalf("moving forward changed the key: %q", got)
+	}
+	if len(builtinSession(scoped)) == 0 {
+		t.Fatal("moving forward after a page back cleared the new session")
+	}
+}
+
+func TestHeadFallbackKeepsTheSession(t *testing.T) {
+	page := "页首锚点一二三四五六七八九十甲乙丙丁戊己庚辛壬癸后面还有正文。"
+	openReadingBook(t, "book-head", page+strings.Repeat("中", 20))
+	base := "chat:book-head:甲"
+	clearReadingBase(base)
+	scoped := bindReadingSession(base, "book-head", 0, false, page)
+	builtinRemember(scoped, "问", "HEADANS")
+	head := firstRunes(page, 24)
+	if got := bindReadingSession(base, "book-head", 0, false, head+"不在章节里的尾巴"); got != scoped {
+		t.Fatalf("head fallback changed the key: %q", got)
+	}
+	if len(builtinSession(scoped)) == 0 {
+		t.Fatal("a page whose tail does not match was treated as unknown and cleared")
+	}
+}
+
+func TestUnlocatableOrBrokenFurthestForgetsTheSession(t *testing.T) {
+	early := "第一页开头是书。"
+	late := "LATEINCH2后页是书。"
+	openReadingBook(t, "book-han", early+strings.Repeat("中", 40)+late)
+	agent := &acpAgent{sessions: map[string]string{}, command: "fake-agent"}
+	acpKillMu.Lock()
+	prevAgent := acpCurrent
+	acpCurrent = agent
+	acpKillMu.Unlock()
+	t.Cleanup(func() {
+		acpKillMu.Lock()
+		acpCurrent = prevAgent
+		acpKillMu.Unlock()
+	})
+	base := "ask:book-han:0:here:abc"
+	clearReadingBase(base)
+	scoped := bindReadingSession(base, "book-han", 0, false, late)
+	builtinRemember(scoped, "问", "SAMEANS")
+	if got := bindReadingSession(base, "book-han", 0, false, "LATEINCH2后页是書。"); got != scoped || len(builtinSession(scoped)) == 0 {
+		t.Fatal("converted text of the same page cleared the session")
+	}
+	plantSession(t, agent, scoped)
+	if got := bindReadingSession(base, "book-han", 0, false, "第一页开头是書。"); got != scoped {
+		t.Fatalf("converted page changed the key: %q", got)
+	}
+	if sessionStillPlanted(agent, scoped) {
+		t.Fatal("converted earlier page resumed the later session")
+	}
+
+	clearReadingBase(base)
+	scoped = bindReadingSession(base, "book-han", 0, false, late)
+	plantSession(t, agent, scoped)
+	if err := setSetting(settingReadFurthest+"\x1f"+scoped, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	clearReadingBase(base)
+	bindReadingSession(base, "book-han", 0, false, early)
+	if sessionStillPlanted(agent, scoped) {
+		t.Fatal("corrupt furthest record resumed the session")
+	}
+
+	clearReadingBase(base)
+	scoped = bindReadingSession(base, "book-han", 0, false, late)
+	plantSession(t, agent, scoped)
+	if err := deleteSetting(settingReadFurthest + "\x1f" + scoped); err != nil {
+		t.Fatal(err)
+	}
+	clearReadingBase(base)
+	bindReadingSession(base, "book-han", 0, false, early)
+	if sessionStillPlanted(agent, scoped) {
+		t.Fatal("missing furthest record resumed the session")
+	}
+
+	clearReadingBase(base)
+	scoped = bindReadingSession(base, "book-han", 0, false, late)
+	plantSession(t, agent, scoped)
+	clearReadingBase(base)
+	bindReadingSession(base, "book-han", 0, false, "")
+	if sessionStillPlanted(agent, scoped) {
+		t.Fatal("empty visible text resumed the session")
+	}
+}
+
+func TestReadingSessionFurthestIsLocked(t *testing.T) {
+	openReadingBook(t, "book-lock", "第一页开头普通句子。")
+	base := "chat:book-lock:甲"
+	clearReadingBase(base)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	secondEntered := make(chan struct{})
+	readingSessionHook = func() {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+			return
+		}
+		close(secondEntered)
+	}
+	t.Cleanup(func() { readingSessionHook = nil })
+	doneA := make(chan struct{})
+	go func() {
+		bindReadingSession(base, "book-lock", 0, false, "第一页开头普通句子。")
+		close(doneA)
+	}()
+	<-entered
+	go func() {
+		bindReadingSession(base, "book-lock", 0, false, "第一页开头普通句子。")
+	}()
+	select {
+	case <-secondEntered:
+		t.Fatal("second request entered the session update without the lock")
+	case <-time.After(80 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-secondEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second request did not enter after the lock was released")
+	}
+	<-doneA
+}
+
+func TestFailClosedSeesStoredSessions(t *testing.T) {
+	openReadingBook(t, "book-fc", "第一页开头普通句子。"+strings.Repeat("中", 20))
+	base := "ask:book-fc:0:here:x"
+	clearReadingBase(base)
+	scoped := bindReadingSession(base, "book-fc", 0, false, "第一页开头普通句子。")
+	page := "第一页开头普通句子。"
+
+	builtinForget(scoped)
+	if err := deleteSetting(settingReadFurthest + "\x1f" + scoped); err != nil {
+		t.Fatal(err)
+	}
+	builtinRemember(scoped, "问", "ONLYMEM")
+	clearReadingBase(base)
+	bindReadingSession(base, "book-fc", 0, false, page)
+	if len(builtinSession(scoped)) != 0 {
+		t.Fatal("missing furthest record left the in-memory chat")
+	}
+
+	if err := deleteSetting(settingReadFurthest + "\x1f" + scoped); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingPiPrefix+"\x1f"+scoped, "pi-only"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingCodexPrefix+"\x1f"+scoped, "codex-only"); err != nil {
+		t.Fatal(err)
+	}
+	clearReadingBase(base)
+	bindReadingSession(base, "book-fc", 0, false, "")
+	if storedSessionID(nativePi, scoped) != "" || storedSessionID(nativeCodex, scoped) != "" {
+		t.Fatal("empty page left the stored Pi or Codex session")
+	}
+
+	if err := setSetting(acpSessionSettingKey("fake-agent", scoped), "acp-only"); err != nil {
+		t.Fatal(err)
+	}
+	clearReadingBase(base)
+	bindReadingSession(base, "book-fc", 0, false, "")
+	if storedACPSession("fake-agent", scoped) != "" {
+		t.Fatal("empty page left the stored ACP session")
+	}
+}
+
+func TestFurthestReadStaysLocked(t *testing.T) {
+	openReadingBook(t, "book-lock2", "第一页开头普通句子。")
+	base := "chat:book-lock2:甲"
+	clearReadingBase(base)
+	first := make(chan struct{})
+	release := make(chan struct{})
+	second := make(chan struct{})
+	var n atomic.Int32
+	afterFurthestRead = func() {
+		if n.Add(1) == 1 {
+			close(first)
+			<-release
+			return
+		}
+		close(second)
+	}
+	t.Cleanup(func() { afterFurthestRead = nil })
+	go func() {
+		bindReadingSession(base, "book-lock2", 0, false, "第一页开头普通句子。")
+	}()
+	<-first
+	go func() {
+		bindReadingSession(base, "book-lock2", 0, false, "第一页开头普通句子。")
+	}()
+	select {
+	case <-second:
+		t.Fatal("second furthest read ran while the first still held the lock")
+	case <-time.After(80 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-second:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second furthest read did not run after the lock was released")
+	}
+}
+
+func openReadingBook(t *testing.T, bookID, chapter string) string {
+	t.Helper()
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertBook(Book{
+		ID: bookID, Title: "书", EpubRelPath: "books/" + bookID + "/book.epub", ImportedAt: nowSeconds(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertChapters(bookID, []ChapterRow{{SpineIndex: 0, Href: "c.xhtml", Text: chapter}}); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func clearReadingBase(base string) {
+	readingSessionMu.Lock()
+	delete(lastScopedSession, base)
+	readingSessionMu.Unlock()
+}
+
+func plantSession(t *testing.T, agent *acpAgent, scoped string) {
+	t.Helper()
+	agent.sessions[scoped] = "late-session"
+	builtinRemember(scoped, "问", "LATEANS")
+	if err := setSetting(settingPiPrefix+"\x1f"+scoped, "pi-late"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting(settingCodexPrefix+"\x1f"+scoped, "codex-late"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sessionStillPlanted(agent *acpAgent, scoped string) bool {
+	return cachedSession(agent, scoped) != "" || len(builtinSession(scoped)) > 0 || storedSessionID(nativePi, scoped) != "" || storedSessionID(nativeCodex, scoped) != ""
 }

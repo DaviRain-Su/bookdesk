@@ -2609,6 +2609,163 @@ button:disabled {
   transform: scale(1.15);
 }
 
+.explain-popover {
+  position: absolute;
+  z-index: 12;
+  width: 340px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 10px 8px;
+  background: var(--card);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-float);
+  overflow: hidden;
+}
+
+.explain-head,
+.explain-actions,
+.explain-tools,
+.explain-composer,
+.explain-future {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.explain-head {
+  justify-content: space-between;
+}
+
+.explain-head strong {
+  font-size: 13px;
+}
+
+.explain-actions button,
+.explain-tools button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.explain-actions button:hover,
+.explain-tools button:hover:not(:disabled) {
+  background: rgba(35, 34, 30, 0.06);
+  color: var(--ink);
+}
+
+.explain-icon {
+  width: 24px;
+  padding: 0;
+  justify-content: center;
+}
+
+.explain-quote {
+  margin: 0;
+  max-height: 64px;
+  overflow: auto;
+  padding-left: 8px;
+  border-left: 3px solid rgba(47, 107, 82, 0.32);
+  font-family: var(--font-read);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.explain-scope,
+.explain-future,
+.explain-empty {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.explain-future input {
+  accent-color: var(--accent);
+}
+
+.explain-messages {
+  min-height: 72px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.explain-message {
+  padding: 7px 9px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.explain-message.is-user {
+  align-self: flex-end;
+  max-width: 92%;
+  background: var(--accent);
+  color: #fff;
+}
+
+.explain-message.is-assistant,
+.explain-message.is-pending {
+  align-self: flex-start;
+  max-width: 100%;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.explain-message.is-error {
+  align-self: stretch;
+  background: #fdf3f1;
+  border: 1px solid #f0d6d0;
+  color: #8c3b2e;
+}
+
+.explain-tools {
+  justify-content: space-between;
+}
+
+.explain-composer textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.explain-send {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  flex: 0 0 auto;
+}
+
+.explain-send:disabled {
+  opacity: 0.4;
+}
+
 .hover-popover {
   position: absolute;
   z-index: 7;
@@ -3521,6 +3678,7 @@ button:disabled {
 
 .settings-seg {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 3px;
   background: rgba(35, 34, 30, 0.05);
@@ -3528,8 +3686,10 @@ button:disabled {
 }
 
 .settings-seg button {
-  flex: 1;
+  flex: 1 1 30%;
+  min-width: 0;
   height: 28px;
+  padding: 0 6px;
   border: none;
   background: transparent;
   border-radius: 7px;
@@ -3537,6 +3697,7 @@ button:disabled {
   font-size: 12px;
   color: var(--ink-2);
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .settings-seg button.is-active {

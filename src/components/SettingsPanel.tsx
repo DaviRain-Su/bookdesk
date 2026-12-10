@@ -26,7 +26,37 @@ interface AgentCandidate {
   detail: string;
 }
 
+const OPENAI_PRESETS = [
+  { id: "ollama", label: "Ollama", baseUrl: "http://127.0.0.1:11434/v1" },
+  { id: "lmstudio", label: "LM Studio", baseUrl: "http://127.0.0.1:1234/v1" },
+] as const;
+
+type AiEngine = "acp" | "builtin" | "openai";
+
+function asEngine(value: string): AiEngine {
+  switch (value) {
+    case "builtin":
+    case "openai":
+    case "acp":
+      return value;
+    default:
+      return "acp";
+  }
+}
+
 const normalizeCommand = (command: string) => command.trim().replace(/\s+/g, " ");
+
+function warnsAboutPlainHTTPKey(base: string, hasKey: boolean, typedKey: string): boolean {
+  if (!hasKey && !typedKey.trim()) return false;
+  try {
+    const url = new URL(base.trim());
+    if (url.protocol !== "http:") return false;
+    const host = url.hostname.toLowerCase();
+    return host !== "localhost" && host !== "127.0.0.1" && host !== "::1";
+  } catch {
+    return false;
+  }
+}
 
 // Pi 和 Codex 直接用自己的 CLI，每次提问启动一次，没有常驻进程。
 const isNativeCommand = (command: string) => {
@@ -36,7 +66,7 @@ const isNativeCommand = (command: string) => {
 };
 
 export default function SettingsPanel({ open, onClose }: Props) {
-  const [engine, setEngine] = useState("acp");
+  const [engine, setEngine] = useState<AiEngine>("acp");
   const [agentCommand, setAgentCommand] = useState("");
   const [agentRunning, setAgentRunning] = useState(false);
   const [agentName, setAgentName] = useState("");
@@ -58,17 +88,24 @@ export default function SettingsPanel({ open, onClose }: Props) {
   const [imgTesting, setImgTesting] = useState(false);
   const [imgNotice, setImgNotice] = useState("");
   const [imgError, setImgError] = useState("");
+  const [openAIModel, setOpenAIModel] = useState("");
+  const [openAIBase, setOpenAIBase] = useState("");
+  const [openAIKeyInput, setOpenAIKeyInput] = useState("");
+  const [hasOpenAIKey, setHasOpenAIKey] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
       const status = await Ai.status();
-      setEngine(status.engine === "builtin" ? "builtin" : "acp");
+      setEngine(asEngine(status.engine));
       setAgentCommand(status.agentCommand);
       setAgentRunning(status.agentRunning);
       setAgentName(status.agentName);
       setHasKey(status.hasKey);
       setModel(status.model);
       setBaseUrl(status.baseUrl);
+      setOpenAIModel(status.openAIModel);
+      setOpenAIBase(status.openAIBaseURL);
+      setHasOpenAIKey(status.hasOpenAIKey);
     } catch (err) {
       setError(`读取设置失败：${errorText(err)}`);
     }
@@ -99,6 +136,7 @@ export default function SettingsPanel({ open, onClose }: Props) {
   useEffect(() => {
     if (!open) return;
     setKeyInput("");
+    setOpenAIKeyInput("");
     setImgKeyInput("");
     setNotice("");
     setError("");
@@ -114,10 +152,18 @@ export default function SettingsPanel({ open, onClose }: Props) {
     setError("");
     setNotice("");
     try {
-      const key = keyInput.trim();
-      if (key) await Ai.setKey(key);
-      await Ai.setConfig(model.trim(), baseUrl.trim(), engine, agentCommand.trim());
+      if (engine === "openai") {
+        await Ai.setConfig(model.trim(), baseUrl.trim(), "openai", agentCommand.trim());
+        await Ai.setOpenAIConfig(openAIModel.trim(), openAIBase.trim());
+        const key = openAIKeyInput.trim();
+        if (key) await Ai.setOpenAIKey(key);
+      } else {
+        const key = keyInput.trim();
+        if (key) await Ai.setKey(key);
+        await Ai.setConfig(model.trim(), baseUrl.trim(), engine, agentCommand.trim());
+      }
       setKeyInput("");
+      setOpenAIKeyInput("");
       await refresh();
       setNotice("已保存。");
     } catch (err) {
@@ -303,10 +349,17 @@ export default function SettingsPanel({ open, onClose }: Props) {
               >
                 内置 API
               </button>
+              <button
+                className={engine === "openai" ? "is-active" : ""}
+                onClick={() => setEngine("openai")}
+              >
+                OpenAI 兼容
+              </button>
             </div>
             <p className="settings-hint">
               角色对话和查词交给本机已安装的 Agent：Pi、Codex 用它们自己的 CLI，
-              其他 Agent 走 ACP（Agent Client Protocol）。内置 API 是不装 Agent 时的回退。
+              其他 Agent 走 ACP（Agent Client Protocol）。内置 API 走 Anthropic。
+              OpenAI 兼容可以接本机 Ollama、LM Studio，或任何 chat/completions 服务。
             </p>
           </section>
 
@@ -461,6 +514,92 @@ export default function SettingsPanel({ open, onClose }: Props) {
             </>
           ) : null}
 
+          {engine === "openai" ? (
+            <>
+              <section className="settings-section">
+                <div className="settings-label">
+                  <span>服务</span>
+                </div>
+                <div className="settings-seg">
+                  {OPENAI_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      className={openAIBase === preset.baseUrl ? "is-active" : ""}
+                      onClick={() => setOpenAIBase(preset.baseUrl)}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  className="settings-input"
+                  value={openAIBase}
+                  placeholder="http://127.0.0.1:11434/v1"
+                  spellCheck={false}
+                  onChange={(event) => setOpenAIBase(event.target.value)}
+                />
+                <p className="settings-hint">
+                  填服务的 /v1 根地址。Ollama 默认 http://127.0.0.1:11434/v1，LM Studio 默认
+                  http://127.0.0.1:1234/v1。
+                </p>
+                <input
+                  className="settings-input"
+                  value={openAIModel}
+                  placeholder="模型名，例如 llama3.2"
+                  spellCheck={false}
+                  onChange={(event) => setOpenAIModel(event.target.value)}
+                />
+                <p className="settings-hint">填本地已经拉取的模型名，或服务商要求的模型 ID。</p>
+              </section>
+              <section className="settings-section">
+                <div className="settings-label">
+                  <KeyRound size={14} />
+                  <span>API Key</span>
+                  <span className={`settings-badge ${hasOpenAIKey ? "is-on" : ""}`}>
+                    {hasOpenAIKey ? "已保存" : "可不填"}
+                  </span>
+                </div>
+                <input
+                  className="settings-input"
+                  type="password"
+                  value={openAIKeyInput}
+                  placeholder={hasOpenAIKey ? "已存在系统钥匙串，输入新的可替换" : "本地服务可以留空"}
+                  spellCheck={false}
+                  autoComplete="off"
+                  onChange={(event) => setOpenAIKeyInput(event.target.value)}
+                />
+                <p className="settings-hint">
+                  Key 用 mygo 的 Secrets 存进系统钥匙串。Ollama 和 LM Studio 不用填。
+                </p>
+                {warnsAboutPlainHTTPKey(openAIBase, hasOpenAIKey, openAIKeyInput) ? (
+                  <p className="settings-hint">
+                    这个地址是非本机的 http。Key 会明文发送，应用会拒绝带上它。请改用 https，或去掉 Key。
+                  </p>
+                ) : null}
+                {hasOpenAIKey ? (
+                  <button
+                    className="text-button is-danger-text"
+                    onClick={() => {
+                      setBusy(true);
+                      setError("");
+                      setNotice("");
+                      void Ai.clearOpenAIKey()
+                        .then(async () => {
+                          await refresh();
+                          setNotice("已从系统钥匙串删除 OpenAI 兼容通道的 Key。");
+                        })
+                        .catch((err: unknown) => setError(`删除失败：${errorText(err)}`))
+                        .finally(() => setBusy(false));
+                    }}
+                    disabled={busy}
+                  >
+                    从钥匙串删除 Key
+                  </button>
+                ) : null}
+              </section>
+            </>
+          ) : null}
+
           <section className="settings-section">
             <div className="settings-label">
               <ImageIcon size={14} />
@@ -543,8 +682,8 @@ export default function SettingsPanel({ open, onClose }: Props) {
               <span>发送范围</span>
             </div>
             <p className="settings-hint is-strong">
-              对话只发送你当前这一页的文字，以及之前章节里提到这个人物的片段。
-              「允许后续章节」默认关闭；关闭时，你还没读到的内容不会发给 Agent。
+              关闭「允许后续章节」时，发给模型的是本章从开头到当前这一页为止的文字，外加选中的内容和之前章节里的相关片段，不会带上这一页之后的正文。
+              这保证后文不会发出去，不能保证模型不记得名著的情节。
             </p>
           </section>
 

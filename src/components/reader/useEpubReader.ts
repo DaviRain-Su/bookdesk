@@ -5,7 +5,10 @@ import ePub, {
   type NavItem,
   type Rendition,
 } from "epubjs";
-import { Library, Notes, type ReadingSettings } from "../../mygo";
+import { Library, Notes, type BookLocation, type ReadingSettings } from "../../mygo";
+import { canSaveAiCard } from "../../lib/aiCard";
+import { placeSelectionPopover } from "../../lib/popover";
+import { visibleTextFromReader } from "../../lib/visiblePage";
 import { registerReadingContext } from "../../lib/reading";
 import { convertHan } from "../../lib/han";
 import { REVEAL_EVENT, type RevealTarget } from "../../lib/reveal";
@@ -42,6 +45,21 @@ export interface ReaderHover {
   x: number;
   y: number;
   flip: boolean;
+}
+
+/** 贴着选区的解释 / 问 AI 气泡。翻译仍走侧栏。 */
+export interface ExplainSession {
+  bookId: string;
+  bookTitle: string;
+  mode: "ask" | "explain";
+  selection: string;
+  cfiRange: string;
+  existingId?: string;
+  x: number;
+  y: number;
+  flip: boolean;
+  source: string;
+  location: BookLocation;
 }
 
 export interface ReaderProgress {
@@ -110,6 +128,9 @@ export interface EpubReader {
   page: ReaderPageState;
   selection: ReaderSelection | null;
   hover: ReaderHover | null;
+  explain: ExplainSession | null;
+  closeExplain: () => void;
+  saveExplain: (answer: string) => Promise<boolean>;
   turn: (dir: "prev" | "next") => void;
   jumpTo: (href: string) => void;
   jumpToIndex: (index: number) => void;
@@ -373,6 +394,13 @@ export function useEpubReader(
   const [spineChapters, setSpineChapters] = useState<SpineChapterInfo[]>([]);
   const [selection, setSelection] = useState<ReaderSelection | null>(null);
   const [hover, setHover] = useState<ReaderHover | null>(null);
+  const [explain, setExplainState] = useState<ExplainSession | null>(null);
+  const explainRef = useRef<ExplainSession | null>(null);
+  const setExplain = useCallback((next: ExplainSession | null) => {
+    explainRef.current = next;
+    setExplainState(next);
+  }, []);
+  const saveExplainCardRef = useRef<(answer: string) => Promise<boolean>>(async () => false);
   const [page, setPage] = useState<ReaderPageState>({
     index: initialSpineIndex.current,
     total: 0,
@@ -538,6 +566,7 @@ export function useEpubReader(
 
     setStatus("loading");
     setError("");
+    setExplain(null);
     setToc([]);
     setChapter("");
     setCurrentHrefState("");
@@ -591,24 +620,19 @@ export function useEpubReader(
       });
     };
 
-    const placePopover = (
-      rect: DOMRect,
-      frame: HTMLElement | null,
-    ): Omit<ReaderSelection, "cfiRange" | "text" | "existingId"> => {
+    const placePopover = (rect: DOMRect, frame: HTMLElement | null) => {
       const hostRect = host.getBoundingClientRect();
       const frameRect = frame?.getBoundingClientRect();
       const offsetX = (frameRect?.left ?? 0) - hostRect.left;
       const offsetY = (frameRect?.top ?? 0) - hostRect.top;
-      const left = offsetX + rect.left + rect.width / 2;
-      const below = offsetY + rect.bottom;
-      const flip = below > hostRect.height - 58;
-      // 浮层最宽 460px，留出半宽再夹一次，免得靠边时被书卡裁掉。
-      const half = 240;
-      return {
-        x: Math.min(Math.max(left, half), Math.max(half, hostRect.width - half)),
-        y: flip ? offsetY + rect.top - 8 : below,
-        flip,
-      };
+      return placeSelectionPopover({
+        hostWidth: hostRect.width,
+        hostHeight: hostRect.height,
+        rectLeft: offsetX + rect.left,
+        rectTop: offsetY + rect.top,
+        rectWidth: rect.width,
+        rectHeight: rect.height,
+      });
     };
 
     const applyHighlight = (cfiRange: string, highlightId: string, color: string) => {
@@ -685,6 +709,31 @@ export function useEpubReader(
       } catch {
         return null;
       }
+    };
+
+    saveExplainCardRef.current = async (answer: string) => {
+      const current = explainRef.current;
+      const body = answer.trim();
+      if (!current || !body) return false;
+      let savedHighlightID: string | null = current.existingId ?? null;
+      if (!current.existingId) {
+        savedHighlightID = await saveHighlight(current.cfiRange, current.selection);
+      }
+      if (!canSaveAiCard(current.existingId, savedHighlightID)) return false;
+      window.dispatchEvent(
+        new CustomEvent("bookdesk:add-ai-card", {
+          detail: {
+            bookId,
+            bookTitle: current.bookTitle,
+            mode: current.mode,
+            quote: current.selection,
+            answer: body,
+            source: current.source,
+            location: current.location,
+          },
+        }),
+      );
+      return true;
     };
 
     const clearSelection = () => {
@@ -940,69 +989,22 @@ export function useEpubReader(
         });
         resizeObserver.observe(host);
 
-        // 取当前可见页（兼容双页和竖排）的文字。取不到就返回空，宁可少发给模型。
-        const extractVisibleText = (contents: Contents): string => {
-          try {
-            const doc = contents.document;
-            const win = contents.window;
-            const w = win.innerWidth;
-            const h = win.innerHeight;
-            if (w <= 0 || h <= 0) return "";
-            const writingMode = win.getComputedStyle(doc.documentElement).writingMode || "";
-            const vertical = writingMode.startsWith("vertical");
-            const start = vertical
-              ? doc.caretRangeFromPoint(Math.max(2, w - 2), 2)
-              : doc.caretRangeFromPoint(2, 2);
-            const end = vertical
-              ? doc.caretRangeFromPoint(2, Math.max(2, h - 2))
-              : doc.caretRangeFromPoint(Math.max(2, w - 2), Math.max(2, h - 2));
-            if (start && end) {
-              const range = doc.createRange();
-              const ordered = start.compareBoundaryPoints(Range.START_TO_START, end) <= 0;
-              const from = ordered ? start : end;
-              const to = ordered ? end : start;
-              range.setStart(from.startContainer, from.startOffset);
-              range.setEnd(to.endContainer, to.endOffset);
-              const text = range.toString().replace(/\s+/g, " ").trim();
-              if (text) return text;
-            }
-            if (doc.body) {
-              const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
-              const parts: string[] = [];
-              const probe = doc.createRange();
-              while (walker.nextNode()) {
-                const node = walker.currentNode as Text;
-                const value = node.data.trim();
-                if (!value) continue;
-                probe.selectNodeContents(node);
-                const rect = probe.getBoundingClientRect();
-                if (
-                  rect.width > 0 &&
-                  rect.height > 0 &&
-                  rect.right > 0 &&
-                  rect.left < w &&
-                  rect.bottom > 0 &&
-                  rect.top < h
-                ) {
-                  parts.push(value);
-                }
-              }
-              return parts.join(" ").replace(/\s+/g, " ").trim();
-            }
-          } catch {
-            /* 沙箱 iframe 里个别 API 可能不可用，退回空字符串 */
-          }
-          return "";
-        };
-
+        // 取当前这一页的文字。epub.js 分页时 iframe 和整章一样宽，
+        // 不能用 iframe 的 innerWidth，否则会把章末一并送去。
         const visiblePageText = (): string => {
           const current = renditionRef.current;
           if (!current) return "";
+          let location: unknown;
+          try {
+            location = current.currentLocation();
+          } catch {
+            location = undefined;
+          }
+          if (location && typeof (location as Promise<unknown>).then === "function") {
+            location = undefined;
+          }
           const list = current.getContents() as unknown as Contents[];
-          return list
-            .map((item) => extractVisibleText(item))
-            .filter(Boolean)
-            .join("\n");
+          return visibleTextFromReader(location, list, host);
         };
 
         unregisterContext = registerReadingContext(bookId, () => ({
@@ -1110,6 +1112,7 @@ export function useEpubReader(
           setPage(nextPage);
           setChapter(label);
           setSelection(null);
+          setExplain(null);
           setHover(null);
           if (hoverTimer) {
             window.clearTimeout(hoverTimer);
@@ -1140,6 +1143,7 @@ export function useEpubReader(
           if (!cfiRange || !text || cfiRange === lastSelectionCfi.current) return;
           lastSelectionCfi.current = cfiRange;
           selectionRangeRef.current = { contents, range };
+          setExplain(null);
           setSelection({ cfiRange, text, ...placePopover(rect, frame) });
         };
 
@@ -1220,9 +1224,10 @@ export function useEpubReader(
             caret = null;
           }
           if (!caret) {
-            if (selectionRef.current) {
+            if (selectionRef.current || explainRef.current) {
               lastSelectionCfi.current = "";
               setSelection(null);
+              setExplain(null);
             }
             return;
           }
@@ -1251,6 +1256,7 @@ export function useEpubReader(
             if (!inside) continue;
             lastSelectionCfi.current = "";
             const frame = doc.defaultView?.frameElement as HTMLElement | null;
+            setExplain(null);
             setSelection({
               cfiRange: cfi,
               text: highlightTexts.current.get(highlightId) ?? "",
@@ -1259,9 +1265,10 @@ export function useEpubReader(
             });
             return;
           }
-          if (selectionRef.current) {
+          if (selectionRef.current || explainRef.current) {
             lastSelectionCfi.current = "";
             setSelection(null);
+            setExplain(null);
           }
         };
 
@@ -1604,16 +1611,40 @@ export function useEpubReader(
           if (!current) return;
           const text = current.text.trim();
           if (!text) return;
-          window.dispatchEvent(
-            new CustomEvent("bookdesk:ask-selection", {
-              detail: {
-                bookId,
-                bookTitle: titleRef.current || "未命名书籍",
-                mode,
-                selection: text,
-              },
-            }),
-          );
+          const title = titleRef.current || "未命名书籍";
+          if (mode === "translate") {
+            window.dispatchEvent(
+              new CustomEvent("bookdesk:ask-selection", {
+                detail: { bookId, bookTitle: title, mode, selection: text },
+              }),
+            );
+            setExplain(null);
+            clearSelection();
+            setSelection(null);
+            return;
+          }
+          const chapter = chapterRef.current;
+          setExplain({
+            bookId,
+            bookTitle: title,
+            mode,
+            selection: text,
+            cfiRange: current.cfiRange,
+            existingId: current.existingId,
+            x: current.x,
+            y: current.y,
+            flip: current.flip,
+            source: `${title}${chapter ? ` · ${chapter}` : ""}`,
+            location: {
+              bookId,
+              cfi: current.cfiRange,
+              spineIndex: pageRef.current.index,
+              href: currentHref.current || null,
+              pageLabel: chapter || null,
+              charOffset: null,
+            },
+          });
+          clearSelection();
           setSelection(null);
         };
         const onLookupRequest = () => {
@@ -1742,6 +1773,9 @@ export function useEpubReader(
     page,
     selection,
     hover,
+    explain,
+    closeExplain: () => setExplain(null),
+    saveExplain: (answer: string) => saveExplainCardRef.current(answer),
     turn,
     jumpTo,
     jumpToIndex,
