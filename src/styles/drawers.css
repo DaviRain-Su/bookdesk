@@ -289,18 +289,6 @@
 .excerpt-delete {
   position: absolute;
   top: 5px;
-}
-
-.excerpt-share {
-  right: 32px;
-}
-
-.excerpt-delete {
-  right: 5px;
-}
-
-.excerpt-share,
-.excerpt-delete {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -311,6 +299,14 @@
   background: rgba(252, 251, 248, 0.9);
   opacity: 0;
   transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.excerpt-share {
+  right: 32px;
+}
+
+.excerpt-delete {
+  right: 5px;
 }
 
 .excerpt-item:hover .excerpt-share,

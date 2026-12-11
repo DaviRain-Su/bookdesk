@@ -213,6 +213,10 @@
 }
 
 .chat-detail-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
   padding: 6px 16px 8px;
 }
 
@@ -866,6 +870,7 @@
 }
 
 .share-preview {
+  position: relative;
   min-height: 280px;
   display: grid;
   place-items: center;
@@ -886,10 +891,6 @@
   position: absolute;
   font-size: 12px;
   color: var(--ink-3);
-}
-
-.share-preview {
-  position: relative;
 }
 
 .share-controls {
@@ -976,15 +977,13 @@
   margin-top: auto;
 }
 
-.export-panel .share-actions,
-.export-panel .share-error,
-.export-panel .export-empty-hint {
+.export-panel .share-actions {
   padding: 0 18px 16px;
 }
 
 .export-panel .share-error,
 .export-panel .export-empty-hint {
-  padding-bottom: 0;
+  padding: 0 18px;
 }
 
 .export-toolbar {
@@ -1046,25 +1045,5 @@
     border-left: 0;
     border-top: 1px solid var(--border);
   }
-}
-
-/* Responsive topbar overflow menu */
-.app { container: bookdesk / inline-size; }
-.topbar { gap: 12px; }
-.topbar-left { flex: 1; }
-.board-switcher { min-width: 0; }
-.topbar-more { display: none; position: relative; }
-.topbar-more-menu { position: absolute; top: calc(100% + 10px); right: 0; width: 180px; border-radius: 12px; background: var(--bg-elevated); border: 1px solid var(--border); padding: 5px; box-shadow: var(--shadow-float); z-index: 50; }
-.topbar-more-menu button { display: block; width: 100%; text-align: left; border-radius: 6px; padding: 9px; font-size: 13px; }
-.topbar-more-menu button:hover { background: var(--accent-soft); }
-@container bookdesk (max-width: 1399px) {
-  .topbar-right { gap: 6px; }
-  .topbar .board-name { max-width: 145px; }
-}
-@container bookdesk (max-width: 1199px) {
-  .topbar [data-topbar-secondary] { display: none; }
-  .topbar-more { display: block; }
-  .topbar-left { gap: 8px; }
-  .topbar .board-name { max-width: 170px; }
 }
 

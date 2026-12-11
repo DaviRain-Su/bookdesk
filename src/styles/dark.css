@@ -33,7 +33,6 @@
 
 :root[data-theme="dark"] .board-menu,
 :root[data-theme="dark"] .topbar-more-menu,
-:root[data-theme="dark"] .toolbar-menu,
 :root[data-theme="dark"] .drawer,
 :root[data-theme="dark"] .lookup-panel,
 :root[data-theme="dark"] .imagegen-panel,
@@ -56,13 +55,9 @@
 :root[data-theme="dark"] .diagram-card,
 :root[data-theme="dark"] .canvas-empty-card,
 :root[data-theme="dark"] .settings-input,
-:root[data-theme="dark"] .settings-agent,
 :root[data-theme="dark"] .settings-backup-row,
 :root[data-theme="dark"] .chat-message.is-assistant,
-:root[data-theme="dark"] .chat-input,
-:root[data-theme="dark"] .ask-input,
 :root[data-theme="dark"] .diagram-refine-row input,
-:root[data-theme="dark"] .diagramgen-input,
 :root[data-theme="dark"] .card-edit input,
 :root[data-theme="dark"] .card-edit textarea {
   background: var(--card);

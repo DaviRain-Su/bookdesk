@@ -334,6 +334,11 @@
   box-shadow: 0 0 0 3px rgba(47, 107, 82, 0.12), var(--shadow-card);
 }
 
+.text-card,
+.image-card {
+  position: relative;
+}
+
 .text-card {
   padding: 16px 18px 18px;
 }

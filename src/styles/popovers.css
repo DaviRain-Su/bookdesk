@@ -378,11 +378,6 @@
   color: #9a4b3f;
 }
 
-.text-card,
-.image-card {
-  position: relative;
-}
-
 /* ---------- Card editing ---------- */
 
 .card-edit {
