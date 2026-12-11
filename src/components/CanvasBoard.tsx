@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -26,11 +26,13 @@ import { ActiveBookContext } from "./ActiveBookContext";
 import type { Tool } from "./Toolbar";
 import { Board, Characters, Notes, type ImportedNote } from "../mygo";
 import type { BookLocation } from "../types";
-import { diagramToBoardGraph, type DiagramBookRef, type DiagramScript } from "../lib/diagram";
+import type { DiagramBookRef } from "../lib/diagram/generate";
+import type { DiagramScript } from "../lib/diagram/types";
 import { parseEdges, parseNodes, serializeEdges, serializeNodes, type BoardMeta } from "../lib/board";
 import { createBoardHistory, type BoardSnapshot } from "../lib/boardHistory";
 import { asAiCardMode, findExcerptNode, planAiCardLink } from "../lib/aiCard";
 import { emitBookdesk, onBookdesk } from "../lib/events";
+import { imageSrc } from "../lib/library";
 import type { RevealTarget } from "../lib/reveal";
 import { createAutosave, flushOnLeave } from "../lib/autosave";
 import { isBoardDeleted } from "../lib/boardLifecycle";
@@ -44,7 +46,13 @@ const nodeTypes = {
   diagram: DiagramNode,
 };
 
-function ZoomBar({
+const FIT_VIEW_OPTIONS = { padding: 0.25 } as const;
+const PAN_ON_DRAG_BUTTONS = [1, 2];
+const PRO_OPTIONS = { hideAttribution: true } as const;
+const DEFAULT_EDGE_OPTIONS = { type: "default" } as const;
+const DELETE_KEY_CODE = ["Backspace", "Delete"];
+
+const ZoomBar = memo(function ZoomBar({
   canUndo,
   canRedo,
   onUndo,
@@ -95,7 +103,7 @@ function ZoomBar({
       </button>
     </div>
   );
-}
+});
 
 interface Props {
   tool: Tool;
@@ -222,17 +230,20 @@ function BoardCanvas({
     [onSaveError],
   );
 
-  const scheduleSave = useCallback(() => {
-    if (isBoardDeleted(board.id)) return;
-    autosave.schedule({
-      id: board.id,
-      name: board.name,
-      viewportJson: JSON.stringify(viewportRef.current),
-      nodesJson: serializeNodes(nodesRef.current),
-      edgesJson: serializeEdges(edgesRef.current),
-      updatedAt: Math.floor(Date.now() / 1000),
-    });
-  }, [autosave, board.id, board.name]);
+  const scheduleSave = useCallback(
+    (nodesJson?: string, edgesJson?: string) => {
+      if (isBoardDeleted(board.id)) return;
+      autosave.schedule({
+        id: board.id,
+        name: board.name,
+        viewportJson: JSON.stringify(viewportRef.current),
+        nodesJson: nodesJson ?? serializeNodes(nodesRef.current),
+        edgesJson: edgesJson ?? serializeEdges(edgesRef.current),
+        updatedAt: Math.floor(Date.now() / 1000),
+      });
+    },
+    [autosave, board.id, board.name],
+  );
 
   const flush = useCallback(() => {
     scheduleSave();
@@ -332,6 +343,14 @@ function BoardCanvas({
       restoringHistoryRef.current = false;
       return;
     }
+    const dragging = nodes.some((n) => n.dragging);
+    if (dragging) {
+      if (historyTimerRef.current) {
+        window.clearTimeout(historyTimerRef.current);
+        historyTimerRef.current = 0;
+      }
+      return;
+    }
     const nextNodes = serializeNodes(nodes);
     const nextEdges = serializeEdges(edges);
     if (
@@ -341,21 +360,18 @@ function BoardCanvas({
       return;
     }
     lastSerializedRef.current = { nodes: nextNodes, edges: nextEdges };
-    scheduleSave();
+    scheduleSave(nextNodes, nextEdges);
 
     if (historyTimerRef.current) {
       window.clearTimeout(historyTimerRef.current);
       historyTimerRef.current = 0;
     }
-    const dragging = nodes.some((n) => n.dragging);
-    if (!dragging) {
-      historyTimerRef.current = window.setTimeout(() => {
-        historyTimerRef.current = 0;
-        if (historyRef.current.record({ nodesJson: nextNodes, edgesJson: nextEdges })) {
-          syncHistoryState();
-        }
-      }, 350);
-    }
+    historyTimerRef.current = window.setTimeout(() => {
+      historyTimerRef.current = 0;
+      if (historyRef.current.record({ nodesJson: nextNodes, edgesJson: nextEdges })) {
+        syncHistoryState();
+      }
+    }, 350);
   }, [nodes, edges, scheduleSave, syncHistoryState]);
 
   useEffect(() => {
@@ -833,7 +849,7 @@ function BoardCanvas({
           { width: 320, height: 260 },
         ),
         data: {
-          src: `books://localhost/image/${name}`,
+          src: imageSrc(name),
           imageRelPath: detail.relPath,
           caption: "",
         },
@@ -1033,97 +1049,105 @@ function BoardCanvas({
   }, []);
 
   useEffect(() => {
-    return onBookdesk("bookdesk:layout-diagram-on-board", (detail) => {
+    let cancelled = false;
+    const stop = onBookdesk("bookdesk:layout-diagram-on-board", (detail) => {
       if (!detail?.script) return;
       if (detail.boardId && detail.boardId !== board.id) return;
 
-      const existingRects = nodesRef.current.map((n) => {
-        const size = nodeSize(n);
-        return { x: n.position.x, y: n.position.y, width: size.width, height: size.height };
-      });
-      const existingNodeRects: Record<string, { x: number; y: number; width: number; height: number }> = {};
-      for (const n of nodesRef.current) {
-        const size = nodeSize(n);
-        existingNodeRects[n.id] = { x: n.position.x, y: n.position.y, width: size.width, height: size.height };
-      }
-      const anchorNode = detail.anchorNodeId
-        ? nodesRef.current.find((n) => n.id === detail.anchorNodeId)
-        : detail.bookId
-          ? nodesRef.current.find(
-              (n) => n.type === "book" && (n.data as { bookId?: string }).bookId === detail.bookId,
-            )
-          : undefined;
-      let anchor: { x: number; y: number };
-      if (anchorNode) {
-        const s = nodeSize(anchorNode);
-        anchor = { x: anchorNode.position.x + s.width + 72, y: anchorNode.position.y };
-      } else {
-        const center = screenToFlowPosition({
-          x: window.innerWidth / 2,
-          y: window.innerHeight / 2,
+      void import("../lib/diagram/toBoard").then(({ diagramToBoardGraph }) => {
+        if (cancelled) return;
+        const existingRects = nodesRef.current.map((n) => {
+          const size = nodeSize(n);
+          return { x: n.position.x, y: n.position.y, width: size.width, height: size.height };
         });
-        anchor = { x: center.x - 260, y: center.y - 160 };
-      }
-
-      const plan = diagramToBoardGraph(detail.script, {
-        existingRects,
-        existingNodeRects,
-        sourceCardIds: detail.sourceCardIds,
-        anchor,
-        bookId: detail.bookId ?? null,
-        source: detail.source ?? "",
-        quoteLocation: detail.quoteLocation ?? null,
-      });
-      if (plan.nodes.length === 0) return;
-
-      // 清理上一批落位定时器
-      for (const timer of graphBatchTimers.current) window.clearTimeout(timer);
-      graphBatchTimers.current = [];
-
-      const createdNodeIds = plan.nodes.map((n) => n.id);
-      const createdEdgeIds = plan.edges.map((e) => e.id);
-
-      // 依次落位卡片（每张间隔 80ms），落完再连接带标签箭头，产生“在书桌上边想边铺”的轻量节奏。
-      plan.nodes.forEach((node, index) => {
-        const timer = window.setTimeout(() => {
-          setNodes((nds) => (nds.some((n) => n.id === node.id) ? nds : [...nds, node]));
-          persistNode(node);
-        }, index * 80);
-        graphBatchTimers.current.push(timer);
-      });
-
-      const edgeTimer = window.setTimeout(() => {
-        if (plan.edges.length > 0) {
-          setEdges((eds) => {
-            const existingIds = new Set(eds.map((e) => e.id));
-            return [...eds, ...plan.edges.filter((e) => !existingIds.has(e.id))];
-          });
+        const existingNodeRects: Record<string, { x: number; y: number; width: number; height: number }> = {};
+        for (const n of nodesRef.current) {
+          const size = nodeSize(n);
+          existingNodeRects[n.id] = { x: n.position.x, y: n.position.y, width: size.width, height: size.height };
         }
-        void setCenter(
-          plan.bounds.x + plan.bounds.width / 2,
-          plan.bounds.y + plan.bounds.height / 2,
-          { zoom: 0.9, duration: 380 },
-        );
-      }, plan.nodes.length * 80 + 40);
-      graphBatchTimers.current.push(edgeTimer);
+        const anchorNode = detail.anchorNodeId
+          ? nodesRef.current.find((n) => n.id === detail.anchorNodeId)
+          : detail.bookId
+            ? nodesRef.current.find(
+                (n) => n.type === "book" && (n.data as { bookId?: string }).bookId === detail.bookId,
+              )
+            : undefined;
+        let anchor: { x: number; y: number };
+        if (anchorNode) {
+          const s = nodeSize(anchorNode);
+          anchor = { x: anchorNode.position.x + s.width + 72, y: anchorNode.position.y };
+        } else {
+          const center = screenToFlowPosition({
+            x: window.innerWidth / 2,
+            y: window.innerHeight / 2,
+          });
+          anchor = { x: center.x - 260, y: center.y - 160 };
+        }
 
-      setRecentGraphBatch({
-        nodeIds: createdNodeIds,
-        edgeIds: createdEdgeIds,
-        count: plan.nodes.length,
-      });
-      const expireTimer = window.setTimeout(() => {
-        setRecentGraphBatch((cur) =>
-          cur && cur.nodeIds[0] === createdNodeIds[0] ? null : cur,
-        );
-      }, 15000);
-      graphBatchTimers.current.push(expireTimer);
+        const plan = diagramToBoardGraph(detail.script, {
+          existingRects,
+          existingNodeRects,
+          sourceCardIds: detail.sourceCardIds,
+          anchor,
+          bookId: detail.bookId ?? null,
+          source: detail.source ?? "",
+          quoteLocation: detail.quoteLocation ?? null,
+        });
+        if (plan.nodes.length === 0) return;
 
-      emitBookdesk("bookdesk:diagram-board-laid", {
-        count: plan.nodes.length,
-        edges: plan.edges.length,
+        // 清理上一批落位定时器
+        for (const timer of graphBatchTimers.current) window.clearTimeout(timer);
+        graphBatchTimers.current = [];
+
+        const createdNodeIds = plan.nodes.map((n) => n.id);
+        const createdEdgeIds = plan.edges.map((e) => e.id);
+
+        // 依次落位卡片（每张间隔 80ms），落完再连接带标签箭头，产生“在书桌上边想边铺”的轻量节奏。
+        plan.nodes.forEach((node, index) => {
+          const timer = window.setTimeout(() => {
+            setNodes((nds) => (nds.some((n) => n.id === node.id) ? nds : [...nds, node]));
+            persistNode(node);
+          }, index * 80);
+          graphBatchTimers.current.push(timer);
+        });
+
+        const edgeTimer = window.setTimeout(() => {
+          if (plan.edges.length > 0) {
+            setEdges((eds) => {
+              const existingIds = new Set(eds.map((e) => e.id));
+              return [...eds, ...plan.edges.filter((e) => !existingIds.has(e.id))];
+            });
+          }
+          void setCenter(
+            plan.bounds.x + plan.bounds.width / 2,
+            plan.bounds.y + plan.bounds.height / 2,
+            { zoom: 0.9, duration: 380 },
+          );
+        }, plan.nodes.length * 80 + 40);
+        graphBatchTimers.current.push(edgeTimer);
+
+        setRecentGraphBatch({
+          nodeIds: createdNodeIds,
+          edgeIds: createdEdgeIds,
+          count: plan.nodes.length,
+        });
+        const expireTimer = window.setTimeout(() => {
+          setRecentGraphBatch((cur) =>
+            cur && cur.nodeIds[0] === createdNodeIds[0] ? null : cur,
+          );
+        }, 15000);
+        graphBatchTimers.current.push(expireTimer);
+
+        emitBookdesk("bookdesk:diagram-board-laid", {
+          count: plan.nodes.length,
+          edges: plan.edges.length,
+        });
       });
     });
+    return () => {
+      cancelled = true;
+      stop();
+    };
   }, [board.id, persistNode, screenToFlowPosition, setCenter, setEdges, setNodes]);
 
   const undoRecentGraphBatch = useCallback(async () => {
@@ -1155,7 +1179,7 @@ function BoardCanvas({
       const patch = { ...detail.patch };
       if (node.type === "image" && typeof patch.imageRelPath === "string" && typeof patch.src !== "string") {
         const name = patch.imageRelPath.split("/").pop() ?? "";
-        if (name) patch.src = `books://localhost/image/${name}`;
+        if (name) patch.src = imageSrc(name);
       }
       const next: Node = { ...node, data: { ...node.data, ...patch } };
       setNodes((nds) => nds.map((n) => (n.id === detail.nodeId ? next : n)));
@@ -1203,13 +1227,15 @@ function BoardCanvas({
       if (!detail.nodeId && !detail.bookId) return;
       // 书卡自己翻页时带 nodeId；全屏阅读翻页只带 bookId，
       // 这里把同一本书的书卡一起更新，回到书桌时位置就是新的。
-      setNodes((nds) =>
-        nds.map((n) => {
+      setNodes((nds) => {
+        let changed = false;
+        const next = nds.map((n) => {
           const data = n.data as Record<string, unknown>;
           const match = detail.nodeId
             ? n.id === detail.nodeId
             : n.type === "book" && data.bookId === detail.bookId;
           if (!match || data.cfi === detail.cfi) return n;
+          changed = true;
           return {
             ...n,
             data: {
@@ -1219,12 +1245,19 @@ function BoardCanvas({
               percent: detail.percent,
             },
           };
-        }),
-      );
+        });
+        return changed ? next : nds;
+      });
     });
   }, [setNodes]);
 
-  const selectionMode = useMemo(() => SelectionMode.Partial, []);
+  const handleMoveEnd = useCallback(
+    (_: unknown, viewport: Viewport) => {
+      viewportRef.current = viewport;
+      scheduleSave();
+    },
+    [scheduleSave],
+  );
 
   // 选中的书就是「当前书」；摘录卡据此决定要不要标成「他书」的蓝色。
   const activeBookId = useMemo(() => {
@@ -1250,20 +1283,17 @@ function BoardCanvas({
         nodeTypes={nodeTypes}
         defaultViewport={initialViewport}
         fitView={!hasStoredViewport}
-        fitViewOptions={{ padding: 0.25 }}
+        fitViewOptions={FIT_VIEW_OPTIONS}
         minZoom={0.2}
         maxZoom={2.4}
-        panOnDrag={tool === "pan" ? true : [1, 2]}
+        panOnDrag={tool === "pan" ? true : PAN_ON_DRAG_BUTTONS}
         selectionOnDrag={tool === "select"}
-        selectionMode={selectionMode}
+        selectionMode={SelectionMode.Partial}
         nodesConnectable={tool === "connect" || tool === "select"}
-        proOptions={{ hideAttribution: true }}
-        defaultEdgeOptions={{ type: "default" }}
-        deleteKeyCode={["Backspace", "Delete"]}
-        onMoveEnd={(_, viewport) => {
-          viewportRef.current = viewport;
-          scheduleSave();
-        }}
+        proOptions={PRO_OPTIONS}
+        defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
+        deleteKeyCode={DELETE_KEY_CODE}
+        onMoveEnd={handleMoveEnd}
       >
         <Background
           variant={BackgroundVariant.Dots}
@@ -1323,10 +1353,12 @@ function BoardCanvas({
   );
 }
 
-export default function CanvasBoard(props: Props) {
+const CanvasBoard = memo(function CanvasBoard(props: Props) {
   return (
     <ReactFlowProvider>
       <BoardCanvas {...props} />
     </ReactFlowProvider>
   );
-}
+});
+
+export default CanvasBoard;

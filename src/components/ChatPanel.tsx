@@ -14,7 +14,8 @@ import {
 import { Ai, Characters, Chat as ChatStore, events, type Character, type ChatSessionRow } from "../mygo";
 import { readReadingContext } from "../lib/reading";
 import { chatSessionKey } from "../lib/chatSession";
-import { coverSrc, type LibraryBook } from "./LibraryDrawer";
+import { coverSrc, type LibraryBook } from "../lib/library";
+import { errorText } from "../lib/format";
 import type { AskMode } from "./AskPanel";
 
 export interface ChatTarget {
@@ -52,11 +53,6 @@ interface Props {
   onOpenTarget: (target: ChatTarget) => void;
   /** 会话列表里点开一段划线问答，由 App 打开问 AI 面板。 */
   onOpenAsk: (request: { bookId: string; bookTitle: string; mode: AskMode; selection: string }) => void;
-}
-
-function errorText(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
 }
 
 /** 会话列表里的相对时间：今天显示时刻，更早显示日期。 */

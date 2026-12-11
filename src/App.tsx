@@ -5,25 +5,21 @@ import TopBar, { type BoardOption } from "./components/TopBar";
 import ErrorBoundary from "./components/ErrorBoundary";
 import Toolbar, { type Tool } from "./components/Toolbar";
 import CanvasBoard, { markBoardDeleted, restoreBoardSaving } from "./components/CanvasBoard";
-import LibraryDrawer, { type LibraryBook } from "./components/LibraryDrawer";
+import type { LibraryBook } from "./lib/library";
 import Sidebar from "./components/Sidebar";
-import ExcerptsPanel from "./components/ExcerptsPanel";
-import SearchPanel from "./components/SearchPanel";
-import ChatPanel, { type ChatTarget } from "./components/ChatPanel";
-import AskPanel, { type AskRequest } from "./components/AskPanel";
-import SettingsPanel from "./components/SettingsPanel";
-import ImageGenPanel from "./components/ImageGenPanel";
-import DiagramGenPanel from "./components/DiagramGenPanel";
-import DiagramLightbox, { type DiagramPreviewRequest } from "./components/diagram/DiagramLightbox";
-import LookupPanel, { type LookupRequest } from "./components/LookupPanel";
+import type { ChatTarget } from "./components/ChatPanel";
+import type { AskRequest } from "./components/AskPanel";
+import type { DiagramPreviewRequest } from "./components/diagram/DiagramLightbox";
+import type { LookupRequest } from "./components/LookupPanel";
 import type { ReaderBook } from "./components/reader/ReaderView";
 import type { ReaderProgress } from "./components/reader/useEpubReader";
 import { DEFAULT_READER_SETTINGS } from "./components/reader/settings";
 import type { SearchHit } from "./lib/search";
 import type { BookLocation, Highlight } from "./types";
-import { Board, Library, Notes, Reading, events, type BookProgress, type ReadingSettings } from "./mygo";
+import { Board, Library, Notes, Reading, events, type ReadingSettings } from "./mygo";
 import { parseEdges, parseNodes, parseViewport } from "./lib/board";
 import { emitBookdesk, onBookdesk } from "./lib/events";
+import { errorText, fileName } from "./lib/format";
 import { applyUiTheme, loadUiTheme, saveUiTheme, type UiTheme } from "./lib/uiTheme";
 import type { RevealTarget } from "./lib/reveal";
 import type { ShareCardRequest } from "./lib/share";
@@ -33,6 +29,25 @@ type Toast = { id: string; message: string; kind: "info" | "error" };
 const ReaderView = lazy(() => import("./components/reader/ReaderView"));
 const ShareCardDialog = lazy(() => import("./components/ShareCardDialog"));
 const BookExportDialog = lazy(() => import("./components/BookExportDialog"));
+const LibraryDrawer = lazy(() => import("./components/LibraryDrawer"));
+const ExcerptsPanel = lazy(() => import("./components/ExcerptsPanel"));
+const SearchPanel = lazy(() => import("./components/SearchPanel"));
+const ChatPanel = lazy(() => import("./components/ChatPanel"));
+const AskPanel = lazy(() => import("./components/AskPanel"));
+const SettingsPanel = lazy(() => import("./components/SettingsPanel"));
+const ImageGenPanel = lazy(() => import("./components/ImageGenPanel"));
+const DiagramGenPanel = lazy(() => import("./components/DiagramGenPanel"));
+const DiagramLightbox = lazy(() => import("./components/diagram/DiagramLightbox"));
+const LookupPanel = lazy(() => import("./components/LookupPanel"));
+
+/** 记录抽屉/弹窗是否曾打开，首次打开前不挂载并保留关闭过渡与在途状态。 */
+function useEverOpened(open: boolean): boolean {
+  const [everOpened, setEverOpened] = useState(open);
+  useEffect(() => {
+    if (open) setEverOpened(true);
+  }, [open]);
+  return everOpened || open;
+}
 
 interface BoardState {
   nodes: Node[];
@@ -49,16 +64,6 @@ interface ReaderSession {
   initialReveal: RevealTarget | null;
 }
 
-function errorText(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
-}
-
-function fileName(path: string): string {
-  const parts = path.split("/");
-  return parts[parts.length - 1] || path;
-}
-
 function syncBookCard(bookId: string, cfi: string) {
   // 等全屏阅读卸载或替换后再通知书卡，避免两个引擎同时跳转。
   window.setTimeout(() => {
@@ -70,7 +75,8 @@ export default function App() {
   const [tool, setTool] = useState<Tool>("select");
   const [uiTheme, setUiTheme] = useState<UiTheme>(() => loadUiTheme());
   const [books, setBooks] = useState<LibraryBook[]>([]);
-  const [progressByBook, setProgressByBook] = useState<Record<string, BookProgress>>({});
+  const booksRef = useRef<LibraryBook[]>(books);
+  booksRef.current = books;
   const [board, setBoard] = useState<{ id: string; name: string } | null>(null);
   const [boardLoadError, setBoardLoadError] = useState<string | null>(null);
   const [boardRetrySeq, setBoardRetrySeq] = useState(0);
@@ -96,6 +102,17 @@ export default function App() {
   const [shareRequest, setShareRequest] = useState<ShareCardRequest | null>(null);
   const [exportBookId, setExportBookId] = useState<string | null>(null);
   const [diagramPreview, setDiagramPreview] = useState<DiagramPreviewRequest | null>(null);
+  const libraryMounted = useEverOpened(libraryOpen);
+  const excerptsMounted = useEverOpened(excerptsOpen);
+  const searchMounted = useEverOpened(searchOpen);
+  const chatDrawerOpen = chatOpen || chatTarget !== null;
+  const chatMounted = useEverOpened(chatDrawerOpen);
+  const askMounted = useEverOpened(askRequest !== null);
+  const imageGenMounted = useEverOpened(imageGenOpen);
+  const diagramGenMounted = useEverOpened(diagramGenOpen);
+  const settingsMounted = useEverOpened(settingsOpen);
+  const lookupMounted = useEverOpened(lookup !== null);
+  const diagramPreviewMounted = useEverOpened(diagramPreview !== null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [highlightCount, setHighlightCount] = useState(0);
   const [boardBookIds, setBoardBookIds] = useState<string[]>([]);
@@ -106,28 +123,34 @@ export default function App() {
   const [reader, setReader] = useState<ReaderSession | null>(null);
   const readerSessionRef = useRef<ReaderSession | null>(null);
   readerSessionRef.current = reader;
+  const closeOverlays = useCallback(
+    (opts?: {
+      keep?: "library" | "search" | "excerpts" | "settings" | "chat" | "ask" | "imageGen";
+      closeDiagramGen?: boolean;
+    }) => {
+      const keep = opts?.keep;
+      if (keep !== "library") setLibraryOpen(false);
+      if (keep !== "search") setSearchOpen(false);
+      if (keep !== "excerpts") setExcerptsOpen(false);
+      if (keep !== "settings") setSettingsOpen(false);
+      if (keep !== "chat") {
+        setChatOpen(false);
+        setChatTarget(null);
+      }
+      if (keep !== "ask") setAskRequest(null);
+      if (keep !== "imageGen") setImageGenOpen(false);
+      if (opts?.closeDiagramGen) setDiagramGenOpen(false);
+    },
+    [],
+  );
   const showImageGenerator = useCallback(() => {
-    setSettingsOpen(false);
-    setLibraryOpen(false);
-    setSearchOpen(false);
-    setExcerptsOpen(false);
-    setChatOpen(false);
-    setChatTarget(null);
-    setAskRequest(null);
-    setDiagramGenOpen(false);
+    closeOverlays({ keep: "imageGen", closeDiagramGen: true });
     setImageGenOpen(true);
-  }, []);
+  }, [closeOverlays]);
   const toggleDiagramGenerator = useCallback(() => {
-    setSettingsOpen(false);
-    setLibraryOpen(false);
-    setSearchOpen(false);
-    setExcerptsOpen(false);
-    setChatOpen(false);
-    setChatTarget(null);
-    setAskRequest(null);
-    setImageGenOpen(false);
+    closeOverlays();
     setDiagramGenOpen((v) => !v);
-  }, []);
+  }, [closeOverlays]);
   const [lastBookId, setLastBookId] = useState<string | null>(null);
   const [activeBookId, setActiveBookId] = useState<string | null>(null);
   const [readerSettings, setReaderSettings] =
@@ -138,16 +161,19 @@ export default function App() {
   const openingReaderRef = useRef(false);
   const restoredReaderRef = useRef(false);
   const deletingBoards = useRef(new Set<string>());
-  const toastTimers = useRef<number[]>([]);
+  const toastTimers = useRef(new Set<number>());
 
   const toast = useCallback((message: string, kind: Toast["kind"] = "info") => {
     const id = crypto.randomUUID();
     setToasts((list) => [...list, { id, message, kind }]);
     const timer = window.setTimeout(
-      () => setToasts((list) => list.filter((t) => t.id !== id)),
+      () => {
+        toastTimers.current.delete(timer);
+        setToasts((list) => list.filter((t) => t.id !== id));
+      },
       kind === "error" ? 6500 : 3200,
     );
-    toastTimers.current.push(timer);
+    toastTimers.current.add(timer);
   }, []);
 
   const saveError = useCallback((message: string) => toast(message, "error"), [toast]);
@@ -173,12 +199,7 @@ export default function App() {
 
   const refreshBooks = useCallback(async () => {
     try {
-      const [list, progressList] = await Promise.all([
-        Library.list(),
-        Promise.resolve()
-          .then(() => Reading.listProgress())
-          .catch(() => [] as BookProgress[]),
-      ]);
+      const list = await Library.list();
       setBooks(
         list.map((b) => ({
           id: b.id,
@@ -189,11 +210,6 @@ export default function App() {
           importedAt: b.importedAt,
         })),
       );
-      if (Array.isArray(progressList)) {
-        const next: Record<string, BookProgress> = {};
-        for (const p of progressList) next[p.bookId] = p;
-        setProgressByBook(next);
-      }
     } catch (err) {
       toast(`读取书架失败：${errorText(err)}`, "error");
     }
@@ -414,13 +430,24 @@ export default function App() {
   );
 
   useEffect(() => {
+    let hideTimer = 0;
     const stop = events.libraryImportProgress.on((payload) => {
+      if (hideTimer) {
+        window.clearTimeout(hideTimer);
+        hideTimer = 0;
+      }
       setImporting(payload);
       if (payload.total > 0 && payload.done >= payload.total) {
-        window.setTimeout(() => setImporting(null), 900);
+        hideTimer = window.setTimeout(() => {
+          hideTimer = 0;
+          setImporting(null);
+        }, 900);
       }
     });
-    return stop;
+    return () => {
+      stop();
+      if (hideTimer) window.clearTimeout(hideTimer);
+    };
   }, []);
 
   const addBookToBoard = useCallback((book: LibraryBook) => {
@@ -452,7 +479,7 @@ export default function App() {
   const openReader = useCallback(
     async (bookId: string, cfi?: string | null, reveal?: RevealTarget | null) => {
       if (openingReaderRef.current) return;
-      const book = books.find((b) => b.id === bookId);
+      const book = booksRef.current.find((b) => b.id === bookId);
       if (!book) return;
       openingReaderRef.current = true;
       try {
@@ -487,11 +514,7 @@ export default function App() {
           ? readerProgressRef.current ?? latestReading.current.get(outgoing.book.id)
           : null;
         readerProgressRef.current = null;
-        setLibraryOpen(false);
-        setSearchOpen(false);
-        setExcerptsOpen(false);
-        setSettingsOpen(false);
-        setImageGenOpen(false);
+        closeOverlays({ keep: "chat" });
         // 伴读面板跟着书走：换一本书时关掉上一本的对话和问答，同一本书则保留。
         setChatOpen(false);
         setChatTarget((current) => (current && current.bookId !== bookId ? null : current));
@@ -520,7 +543,7 @@ export default function App() {
         openingReaderRef.current = false;
       }
     },
-    [books],
+    [],
   );
 
   // 把「打开某本书并跳到某个位置」收成一条路：搜索结果、摘录、
@@ -555,10 +578,10 @@ export default function App() {
         query,
         occurrence,
       };
-      const book = books.find((b) => b.id === hit.bookId);
+      const book = booksRef.current.find((b) => b.id === hit.bookId);
       revealInBook(hit.bookId, hit.title, book?.author ?? null, reveal);
     },
-    [books, revealInBook],
+    [revealInBook],
   );
 
   // 摘录：书桌里放下并定位；阅读模式里打开对应书的全屏并跳过去。
@@ -573,10 +596,10 @@ export default function App() {
         occurrence: 0,
         cfi: highlight.location.cfi ?? null,
       };
-      const book = books.find((b) => b.id === highlight.bookId);
+      const book = booksRef.current.find((b) => b.id === highlight.bookId);
       revealInBook(highlight.bookId, book?.title ?? "这本书", book?.author ?? null, reveal);
     },
-    [books, revealInBook],
+    [revealInBook],
   );
 
   // 卡片上的「回到书里」：按章节和划线原文定位。
@@ -590,10 +613,10 @@ export default function App() {
         occurrence: 0,
         cfi: location.cfi ?? null,
       };
-      const book = books.find((b) => b.id === bookId);
+      const book = booksRef.current.find((b) => b.id === bookId);
       revealInBook(bookId, book?.title ?? "这本书", book?.author ?? null, reveal);
     },
-    [books, revealInBook],
+    [revealInBook],
   );
 
   useEffect(() => {
@@ -604,26 +627,14 @@ export default function App() {
   }, [openBookLocation]);
 
   const toggleExcerpts = useCallback(() => {
-    setLibraryOpen(false);
-    setSearchOpen(false);
-    setSettingsOpen(false);
-    setChatOpen(false);
-    setChatTarget(null);
-    setAskRequest(null);
-    setImageGenOpen(false);
+    closeOverlays({ keep: "excerpts" });
     setExcerptsOpen((v) => !v);
-  }, []);
+  }, [closeOverlays]);
 
   const toggleSearch = useCallback(() => {
-    setLibraryOpen(false);
-    setExcerptsOpen(false);
-    setSettingsOpen(false);
-    setChatOpen(false);
-    setChatTarget(null);
-    setAskRequest(null);
-    setImageGenOpen(false);
+    closeOverlays({ keep: "search" });
     setSearchOpen((v) => !v);
-  }, []);
+  }, [closeOverlays]);
 
   const closeReader = useCallback(() => {
     if (!reader) return;
@@ -674,17 +685,6 @@ export default function App() {
       if (pending && detail.nodeId && detail.fromCardSync) return;
       if (pending) pendingCardSync.current.delete(bookId);
       latestReading.current.set(bookId, { cfi: detail.cfi, spineIndex: detail.spineIndex, percent: detail.percent });
-      setProgressByBook((prev) => ({
-        ...prev,
-        [bookId]: {
-          bookId,
-          cfi: detail.cfi,
-          spineIndex: detail.spineIndex ?? 0,
-          percent: detail.percent ?? 0,
-          chapter: detail.chapter ?? "",
-          updatedAt: Date.now(),
-        },
-      }));
       let saver = savers.get(bookId);
       if (!saver) {
         saver = createAutosave(
@@ -748,8 +748,8 @@ export default function App() {
   }, [openReader]);
 
   const readerTarget = useCallback(() => {
-    return activeBookId ?? lastBookId ?? boardBookIds[0] ?? books[0]?.id ?? null;
-  }, [activeBookId, lastBookId, boardBookIds, books]);
+    return activeBookId ?? lastBookId ?? boardBookIds[0] ?? booksRef.current[0]?.id ?? null;
+  }, [activeBookId, lastBookId, boardBookIds]);
 
   useEffect(() => {
     const stop = events.appReaderMode.on((payload) => {
@@ -904,18 +904,12 @@ export default function App() {
       if (!(event.metaKey || event.ctrlKey) || !event.shiftKey) return;
       if (event.key.toLowerCase() !== "f") return;
       event.preventDefault();
-      setLibraryOpen(false);
-      setExcerptsOpen(false);
-      setSettingsOpen(false);
-      setChatOpen(false);
-      setChatTarget(null);
-      setAskRequest(null);
-      setImageGenOpen(false);
+      closeOverlays({ keep: "search" });
       setSearchOpen((v) => !v);
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, []);
+  }, [closeOverlays]);
 
   // 按 Escape 优先关闭盖在最上面的查词浮层或抽屉，避免直接退出全屏阅读。
   useEffect(() => {
@@ -1012,43 +1006,27 @@ export default function App() {
 
   // 对话中心：进入一段具体对话（关其它抽屉），或只打开会话列表。
   const openChatTarget = useCallback((target: ChatTarget) => {
-    setLibraryOpen(false);
-    setSearchOpen(false);
-    setExcerptsOpen(false);
-    setSettingsOpen(false);
-    setAskRequest(null);
-    setImageGenOpen(false);
+    closeOverlays({ keep: "chat" });
     setChatTarget(target);
     setChatOpen(true);
-  }, []);
+  }, [closeOverlays]);
 
   // 从对话中心点开一段划线问答：对话抽屉让位给问 AI 面板。
   const openAskRequest = useCallback((request: AskRequest) => {
-    setLibraryOpen(false);
-    setSearchOpen(false);
-    setExcerptsOpen(false);
-    setSettingsOpen(false);
-    setChatOpen(false);
-    setChatTarget(null);
-    setImageGenOpen(false);
+    closeOverlays({ keep: "ask" });
     setAskRequest(request);
-  }, []);
+  }, [closeOverlays]);
 
   const openChatCenter = useCallback(() => {
-    setLibraryOpen(false);
-    setSearchOpen(false);
-    setExcerptsOpen(false);
-    setSettingsOpen(false);
-    setAskRequest(null);
-    setImageGenOpen(false);
+    closeOverlays({ keep: "chat" });
     setChatTarget(null);
     setChatOpen(true);
-  }, []);
+  }, [closeOverlays]);
 
   useEffect(() => {
     const offChat = onBookdesk("bookdesk:open-chat", (detail) => {
       if (!detail?.bookId) return;
-      const book = books.find((b) => b.id === detail.bookId);
+      const book = booksRef.current.find((b) => b.id === detail.bookId);
       openChatTarget({
         characterId: typeof detail.characterId === "string" ? detail.characterId : null,
         bookId: detail.bookId,
@@ -1080,7 +1058,7 @@ export default function App() {
     });
     const offShare = onBookdesk("bookdesk:share-card", (detail) => {
       if (!detail?.quote?.trim()) return;
-      const book = books.find((item) => item.id === detail.bookId);
+      const book = booksRef.current.find((item) => item.id === detail.bookId);
       setShareRequest({
         ...detail,
         bookTitle: book?.title || detail.bookTitle || "未命名书籍",
@@ -1099,7 +1077,7 @@ export default function App() {
       offShare();
       offExport();
     };
-  }, [books]);
+  }, [openAskRequest, openChatTarget]);
 
   // 全屏阅读里看不到画布，生成摘录卡或图解卡后回一句，免得以为没生效。
   useEffect(() => {
@@ -1164,13 +1142,7 @@ export default function App() {
           onRenameBoard={(id, name) => void renameBoard(id, name)}
           onDeleteBoard={(id) => void deleteBoard(id)}
           onOpenLibrary={() => {
-            setSearchOpen(false);
-            setExcerptsOpen(false);
-            setSettingsOpen(false);
-            setChatOpen(false);
-            setChatTarget(null);
-            setAskRequest(null);
-            setImageGenOpen(false);
+            closeOverlays({ keep: "library" });
             setLibraryOpen((v) => !v);
           }}
           onOpenExcerpts={toggleExcerpts}
@@ -1182,13 +1154,7 @@ export default function App() {
           }}
           canRead={books.length > 0}
           onOpenSettings={() => {
-            setLibraryOpen(false);
-            setSearchOpen(false);
-            setExcerptsOpen(false);
-            setChatOpen(false);
-            setChatTarget(null);
-            setAskRequest(null);
-            setImageGenOpen(false);
+            closeOverlays({ keep: "settings" });
             setSettingsOpen((v) => !v);
           }}
           onOpenChat={openChatCenter}
@@ -1207,13 +1173,7 @@ export default function App() {
             onAddImageCard={() => void addImageCard()}
             onAddBook={() => void runImport()}
             onOpenLibrary={() => {
-              setSearchOpen(false);
-              setExcerptsOpen(false);
-              setSettingsOpen(false);
-              setChatOpen(false);
-              setChatTarget(null);
-              setAskRequest(null);
-              setImageGenOpen(false);
+              closeOverlays({ keep: "library" });
               setLibraryOpen((v) => !v);
             }}
             onFitView={() => emitBookdesk("bookdesk:fit-view")}
@@ -1302,63 +1262,98 @@ export default function App() {
             </Suspense>
           </ErrorBoundary>
         ) : null}
-        <LibraryDrawer
-          open={libraryOpen}
-          books={books}
-          progressByBook={progressByBook}
-          onClose={() => setLibraryOpen(false)}
-          onAdd={(book) => {
-            addBookToBoard(book);
-            setLibraryOpen(false);
-          }}
-          onRead={(book) => {
-            setLibraryOpen(false);
-            void openReader(book.id);
-          }}
-          onImport={() => void runImport()}
-          onImportFolder={() => void importFolder()}
-          onDelete={(book) => void handleDeleteBook(book)}
-        />
-        <ExcerptsPanel
-          open={excerptsOpen}
-          books={books}
-          onClose={() => setExcerptsOpen(false)}
-          onOpenHighlight={openHighlight}
-        />
-        <SearchPanel
-          open={searchOpen}
-          books={books}
-          onClose={() => setSearchOpen(false)}
-          onOpenHit={openSearchHit}
-        />
-        <ChatPanel
-          open={chatOpen || chatTarget !== null}
-          target={chatTarget}
-          books={books}
-          onClose={() => {
-            setChatOpen(false);
-            setChatTarget(null);
-          }}
-          onBack={() => setChatTarget(null)}
-          onOpenTarget={openChatTarget}
-          onOpenAsk={openAskRequest}
-        />
-        <AskPanel request={askRequest} onClose={() => setAskRequest(null)} />
-        <ImageGenPanel
-          open={imageGenOpen}
-          boardId={board?.id}
-          onClose={() => setImageGenOpen(false)}
-        />
-        <DiagramGenPanel
-          open={diagramGenOpen}
-          boardId={board?.id}
-          books={books}
-          activeBookId={activeBookId}
-          boardBookIds={boardBookIds}
-          onClose={() => setDiagramGenOpen(false)}
-        />
-        <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-        <LookupPanel request={lookup} onClose={() => setLookup(null)} />
+        {libraryMounted ? (
+          <Suspense fallback={null}>
+            <LibraryDrawer
+              open={libraryOpen}
+              books={books}
+              onClose={() => setLibraryOpen(false)}
+              onAdd={(book) => {
+                addBookToBoard(book);
+                setLibraryOpen(false);
+              }}
+              onRead={(book) => {
+                setLibraryOpen(false);
+                void openReader(book.id);
+              }}
+              onImport={() => void runImport()}
+              onImportFolder={() => void importFolder()}
+              onDelete={(book) => void handleDeleteBook(book)}
+            />
+          </Suspense>
+        ) : null}
+        {excerptsMounted ? (
+          <Suspense fallback={null}>
+            <ExcerptsPanel
+              open={excerptsOpen}
+              books={books}
+              onClose={() => setExcerptsOpen(false)}
+              onOpenHighlight={openHighlight}
+            />
+          </Suspense>
+        ) : null}
+        {searchMounted ? (
+          <Suspense fallback={null}>
+            <SearchPanel
+              open={searchOpen}
+              books={books}
+              onClose={() => setSearchOpen(false)}
+              onOpenHit={openSearchHit}
+            />
+          </Suspense>
+        ) : null}
+        {chatMounted ? (
+          <Suspense fallback={null}>
+            <ChatPanel
+              open={chatDrawerOpen}
+              target={chatTarget}
+              books={books}
+              onClose={() => {
+                setChatOpen(false);
+                setChatTarget(null);
+              }}
+              onBack={() => setChatTarget(null)}
+              onOpenTarget={openChatTarget}
+              onOpenAsk={openAskRequest}
+            />
+          </Suspense>
+        ) : null}
+        {askMounted ? (
+          <Suspense fallback={null}>
+            <AskPanel request={askRequest} onClose={() => setAskRequest(null)} />
+          </Suspense>
+        ) : null}
+        {imageGenMounted ? (
+          <Suspense fallback={null}>
+            <ImageGenPanel
+              open={imageGenOpen}
+              boardId={board?.id}
+              onClose={() => setImageGenOpen(false)}
+            />
+          </Suspense>
+        ) : null}
+        {diagramGenMounted ? (
+          <Suspense fallback={null}>
+            <DiagramGenPanel
+              open={diagramGenOpen}
+              boardId={board?.id}
+              books={books}
+              activeBookId={activeBookId}
+              boardBookIds={boardBookIds}
+              onClose={() => setDiagramGenOpen(false)}
+            />
+          </Suspense>
+        ) : null}
+        {settingsMounted ? (
+          <Suspense fallback={null}>
+            <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+          </Suspense>
+        ) : null}
+        {lookupMounted ? (
+          <Suspense fallback={null}>
+            <LookupPanel request={lookup} onClose={() => setLookup(null)} />
+          </Suspense>
+        ) : null}
       </div>
 
       {importing ? (
@@ -1398,11 +1393,15 @@ export default function App() {
           />
         </Suspense>
       ) : null}
-      <DiagramLightbox
-        request={diagramPreview}
-        onClose={() => setDiagramPreview(null)}
-        onNotice={(message, kind) => toast(message, kind)}
-      />
+      {diagramPreviewMounted ? (
+        <Suspense fallback={null}>
+          <DiagramLightbox
+            request={diagramPreview}
+            onClose={() => setDiagramPreview(null)}
+            onNotice={(message, kind) => toast(message, kind)}
+          />
+        </Suspense>
+      ) : null}
 
       <div className="toasts">
         {toasts.map((t) => (

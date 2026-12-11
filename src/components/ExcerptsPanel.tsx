@@ -1,20 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Highlighter, MessageSquareQuote, Share2, Trash2, X } from "lucide-react";
 import { Notes } from "../mygo";
 import { emitBookdesk, onBookdesk } from "../lib/events";
+import { errorText } from "../lib/format";
 import type { Highlight } from "../types";
-import type { LibraryBook } from "./LibraryDrawer";
+import type { LibraryBook } from "../lib/library";
 
 interface Props {
   open: boolean;
   books: LibraryBook[];
   onClose: () => void;
   onOpenHighlight: (highlight: Highlight) => void;
-}
-
-function errorText(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
 }
 
 export default function ExcerptsPanel({ open, books, onClose, onOpenHighlight }: Props) {
@@ -67,21 +63,32 @@ export default function ExcerptsPanel({ open, books, onClose, onOpenHighlight }:
     }
   };
 
-  const shownItems = onlyCommented ? items.filter((item) => item.comment) : items;
+  const bookById = useMemo(
+    () => new Map(books.map((book) => [book.id, book])),
+    [books],
+  );
 
-  const groups: { bookId: string; title: string; items: Highlight[] }[] = [];
-  for (const item of shownItems) {
-    let group = groups.find((g) => g.bookId === item.bookId);
-    if (!group) {
-      group = {
-        bookId: item.bookId,
-        title: books.find((b) => b.id === item.bookId)?.title ?? "未知书籍",
-        items: [],
-      };
-      groups.push(group);
+  const shownItems = useMemo(
+    () => (onlyCommented ? items.filter((item) => item.comment) : items),
+    [items, onlyCommented],
+  );
+
+  const groups = useMemo(() => {
+    const byBook = new Map<string, { bookId: string; title: string; items: Highlight[] }>();
+    for (const item of shownItems) {
+      let group = byBook.get(item.bookId);
+      if (!group) {
+        group = {
+          bookId: item.bookId,
+          title: bookById.get(item.bookId)?.title ?? "未知书籍",
+          items: [],
+        };
+        byBook.set(item.bookId, group);
+      }
+      group.items.push(item);
     }
-    group.items.push(item);
-  }
+    return Array.from(byBook.values());
+  }, [shownItems, bookById]);
 
   return (
     <>
@@ -138,7 +145,9 @@ export default function ExcerptsPanel({ open, books, onClose, onOpenHighlight }:
               )}
             </div>
           ) : null}
-          {groups.map((group) => (
+          {groups.map((group) => {
+            const book = bookById.get(group.bookId);
+            return (
             <section key={group.bookId} className="excerpt-group">
               <div className="excerpt-book-row">
                 <h3 className="excerpt-book">{group.title}</h3>
@@ -151,7 +160,6 @@ export default function ExcerptsPanel({ open, books, onClose, onOpenHighlight }:
                 </button>
               </div>
               {group.items.map((item) => {
-                const book = books.find((entry) => entry.id === item.bookId);
                 return (
                   <div key={item.id} className="excerpt-item">
                     <button
@@ -198,7 +206,8 @@ export default function ExcerptsPanel({ open, books, onClose, onOpenHighlight }:
                 );
               })}
             </section>
-          ))}
+            );
+          })}
         </div>
       </aside>
     </>

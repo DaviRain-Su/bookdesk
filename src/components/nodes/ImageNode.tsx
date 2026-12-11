@@ -1,8 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { memo, useEffect, useState, type ReactNode } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { Image as ImageIcon, X } from "lucide-react";
 import { Library } from "../../mygo";
-import { emitBookdesk } from "../../lib/events";
+import { imageSrc } from "../../lib/library";
+import { deleteNode, updateNode } from "./nodeActions";
 
 export interface ImageNodeData {
   cardId?: string;
@@ -12,12 +13,14 @@ export interface ImageNodeData {
   [key: string]: unknown;
 }
 
-export default function ImageNode({ id, data, selected }: NodeProps) {
+const ImageNode = memo(function ImageNode({ id, data, selected }: NodeProps) {
   return <ImageCard id={id} data={data as ImageNodeData} selected={selected}>
     <Handle type="target" position={Position.Left} className="node-handle" />
     <Handle type="source" position={Position.Right} className="node-handle" />
   </ImageCard>;
-}
+});
+
+export default ImageNode;
 
 export function ImageCard({ id, data: d, selected, children }: {
   id: string; data: ImageNodeData; selected?: boolean; children?: ReactNode;
@@ -33,15 +36,15 @@ export function ImageCard({ id, data: d, selected, children }: {
         if (!relPath) return;
         const name = relPath.split("/").pop() ?? "";
         if (!name) return;
-        emitBookdesk("bookdesk:update-node", {
-          nodeId: id,
-          patch: { imageRelPath: relPath, src: `books://localhost/image/${name}` },
+        updateNode(id, {
+          imageRelPath: relPath,
+          src: imageSrc(name),
         });
       })
       .catch(() => {});
   };
   const commit = () => {
-    emitBookdesk("bookdesk:update-node", { nodeId: id, patch: { caption: caption.trim() } });
+    updateNode(id, { caption: caption.trim() });
     setEditing(false);
   };
   return <figure className={`card image-card ${selected ? "is-selected" : ""}`}
@@ -49,7 +52,7 @@ export function ImageCard({ id, data: d, selected, children }: {
     {children}
     <button className="node-delete" title="删除图片" onClick={(event) => {
       event.stopPropagation();
-      emitBookdesk("bookdesk:delete-node", { nodeId: id });
+      deleteNode(id);
     }}><X size={13} /></button>
     {d.src && !failed ? <img src={d.src} alt={d.caption ?? ""} draggable={false} onError={() => setFailed(true)} /> :
       <div className="image-placeholder"><ImageIcon size={22} strokeWidth={1.5} />

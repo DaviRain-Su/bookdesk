@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   BookPlus,
   Hand,
@@ -38,7 +38,7 @@ const tools: { id: Tool; label: string; icon: typeof Hand }[] = [
   { id: "image", label: "图片卡片", icon: ImageIcon },
 ];
 
-export default function Toolbar({
+const Toolbar = memo(function Toolbar({
   tool,
   onSelect,
   onAddTextCard,
@@ -136,4 +136,6 @@ export default function Toolbar({
       </div>
     </nav>
   );
-}
+});
+
+export default Toolbar;

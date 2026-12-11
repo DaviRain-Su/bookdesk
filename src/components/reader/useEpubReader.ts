@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import ePub, {
-  type Book as EpubBook,
-  type Contents,
-  type NavItem,
-  type Rendition,
+import type {
+  Book as EpubBook,
+  Contents,
+  NavItem,
+  Rendition,
 } from "epubjs";
 import { Library, Notes, type BookLocation, type ReadingSettings } from "../../mygo";
 import { canSaveAiCard } from "../../lib/aiCard";
 import { placeSelectionPopover } from "../../lib/popover";
 import { visibleTextFromReader } from "../../lib/visiblePage";
 import { registerReadingContext } from "../../lib/reading";
-import { convertHan } from "../../lib/han";
+import {
+  getLoadedConvertHan,
+  loadConvertHan,
+  type ConvertHanFn,
+} from "../../lib/hanLoader";
 import { emitBookdesk, onBookdesk } from "../../lib/events";
 import type { RevealTarget } from "../../lib/reveal";
 import { highlightEdgeStyles, highlightPaintStyles, searchHighlightPaintStyles } from "./highlightColors";
@@ -90,6 +94,7 @@ export function useEpubReader(
   const currentHref = useRef("");
   const highlightTexts = useRef<Map<string, string>>(new Map());
   const highlightCfis = useRef<Map<string, string>>(new Map());
+  const highlightSections = useRef<Map<string, number>>(new Map());
   const highlightColors = useRef<Map<string, string>>(new Map());
   // 有评论的划线在书页上画虚线角标；只记非空评论。
   const highlightComments = useRef<Map<string, string>>(new Map());
@@ -245,6 +250,7 @@ export function useEpubReader(
       }
       highlightTexts.current.delete(highlightId);
       highlightCfis.current.delete(highlightId);
+      highlightSections.current.delete(highlightId);
       highlightColors.current.delete(highlightId);
       setSelection((cur) => (cur?.existingId === highlightId ? null : cur));
     });
@@ -270,6 +276,8 @@ export function useEpubReader(
     let resizeFrame = 0;
     let resizeObserver: ResizeObserver | null = null;
     let openDeadlineTimer = 0;
+    let autoRetryTimer = 0;
+    let tempHighlightTimer = 0;
     const host = hostRef.current;
     if (!host) return;
     let ready = false;
@@ -314,6 +322,7 @@ export function useEpubReader(
     lastSelectionCfi.current = "";
     highlightTexts.current = new Map();
     highlightCfis.current = new Map();
+    highlightSections.current = new Map();
     highlightComments.current = new Map();
     sectionTitles.current = new Map();
     selectionRangeRef.current = null;
@@ -423,6 +432,7 @@ export function useEpubReader(
           color,
         });
         highlightTexts.current.set(saved.id, text);
+        highlightSections.current.set(saved.id, pageRef.current.index);
         applyHighlight(cfiRange, saved.id, saved.color || color);
         emitBookdesk("bookdesk:highlight-created", {
           bookId,
@@ -469,6 +479,7 @@ export function useEpubReader(
     clearSelectionRef.current = clearSelection;
 
     const originalText = new WeakMap<Text, string>();
+    const convertedDocs = new WeakSet<Document>();
 
     const applyWritingMode = (doc: Document, vertical: boolean) => {
       const value = vertical ? "vertical-rl" : "horizontal-tb";
@@ -501,8 +512,7 @@ export function useEpubReader(
       }
     };
 
-    // 逐字转换，字符偏移不变，所以 CFI、划线和进度都不用改。
-    const convertDoc = (doc: Document, mode: string) => {
+    const applyConvertDoc = (doc: Document, mode: string, fn: ConvertHanFn) => {
       if (!doc.body) return;
       const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
       const nodes: Text[] = [];
@@ -515,9 +525,38 @@ export function useEpubReader(
           original = node.data;
           originalText.set(node, original);
         }
-        const next = convertHan(original, mode);
+        const next = fn(original, mode);
         if (next !== node.data) node.data = next;
       }
+      convertedDocs.add(doc);
+    };
+
+    // 逐字转换，字符偏移不变，所以 CFI、划线和进度都不用改。
+    const convertDoc = (doc: Document, mode: string) => {
+      if (!doc.body) return;
+      if (mode === "none") {
+        if (!convertedDocs.has(doc)) return;
+        const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const node = walker.currentNode as Text;
+          const original = originalText.get(node);
+          if (original !== undefined && node.data !== original) {
+            node.data = original;
+          }
+        }
+        convertedDocs.delete(doc);
+        return;
+      }
+      const loaded = getLoadedConvertHan();
+      if (loaded) {
+        applyConvertDoc(doc, mode, loaded);
+        return;
+      }
+      void loadConvertHan().then((fn) => {
+        if (!cancelled && (latestSettingsRef.current?.convert ?? "none") === mode) {
+          applyConvertDoc(doc, mode, fn);
+        }
+      });
     };
 
     const applyConversionToContents = (mode: string) => {
@@ -620,8 +659,11 @@ export function useEpubReader(
 
     (async () => {
       try {
-        // 走 books:// 自定义协议，由 Go 后端直接回文件；不再把整本书 base64 搬进前端。
-        const url = await Library.epubURL(bookId);
+        // 走 books:// 自定义协议，由 Go 后端直接回文件；同时与 epubjs 引擎并行按需加载。
+        const [url, { default: ePub }] = await Promise.all([
+          Library.epubURL(bookId),
+          import("epubjs"),
+        ]);
         if (cancelled) return;
         const book = ePub(url, { openAs: "epub" });
         bookRef.current = book;
@@ -973,9 +1015,13 @@ export function useEpubReader(
           const book = bookRef.current;
           const currentSection = book?.spine.get(currentHref.current) ?? null;
           for (const [highlightId, cfi] of highlightCfis.current) {
-            if (book && currentSection) {
-              const section = book.spine.get(cfi);
-              if (section && section.index !== currentSection.index) continue;
+            if (currentSection) {
+              const knownSection = highlightSections.current.get(highlightId);
+              if (knownSection !== undefined && knownSection !== currentSection.index) continue;
+              if (book && knownSection === undefined) {
+                const section = book.spine.get(cfi);
+                if (section && section.index !== currentSection.index) continue;
+              }
             }
             let range: Range | null = null;
             try {
@@ -1105,8 +1151,9 @@ export function useEpubReader(
           ) {
             // 稍等一拍再整轮重开，让 WebView 侧泄掉挂起的加载；每次多等一倍。
             // cleanup 后 cancelled 为 true，此时不再重开。
-            window.setTimeout(
+            autoRetryTimer = window.setTimeout(
               () => {
+                autoRetryTimer = 0;
                 if (!cancelled) setOpenNonce((n) => n + 1);
               },
               600 * 2 ** (autoRetries.current - 1),
@@ -1139,6 +1186,7 @@ export function useEpubReader(
             const cfi = item.location.cfi;
             if (!cfi) continue;
             highlightTexts.current.set(item.id, item.text);
+            highlightSections.current.set(item.id, item.location.spineIndex);
             if (item.comment) highlightComments.current.set(item.id, item.comment);
             applyHighlight(cfi, item.id, item.color || "yellow");
           }
@@ -1179,7 +1227,11 @@ export function useEpubReader(
           await new Promise((resolve) => window.setTimeout(resolve, 160));
           const contents = (current.getContents() as unknown as Contents[])[0];
           if (!contents) return;
-          const query = convertHan(target.query, latestSettingsRef.current?.convert ?? "none");
+          const convertMode = latestSettingsRef.current?.convert ?? "none";
+          const query =
+            convertMode !== "none"
+              ? (await loadConvertHan())(target.query, convertMode)
+              : target.query;
           const range = findOccurrenceRange(contents.document, query, target.occurrence);
           if (!range) return;
           let cfi = "";
@@ -1220,7 +1272,12 @@ export function useEpubReader(
             const el = range.startContainer.parentElement;
             el?.scrollIntoView({ block: "center", behavior: "smooth" });
           }
-          window.setTimeout(() => {
+          if (tempHighlightTimer) {
+            window.clearTimeout(tempHighlightTimer);
+            tempHighlightTimer = 0;
+          }
+          tempHighlightTimer = window.setTimeout(() => {
+            tempHighlightTimer = 0;
             try {
               current.annotations.remove(cfi, "highlight");
             } catch {
@@ -1333,6 +1390,7 @@ export function useEpubReader(
               rendition.annotations.remove(current.cfiRange, "highlight");
               highlightTexts.current.delete(highlightId);
               highlightCfis.current.delete(highlightId);
+              highlightSections.current.delete(highlightId);
               highlightColors.current.delete(highlightId);
               highlightComments.current.delete(highlightId);
               setComment((cur) => (cur?.highlightId === highlightId ? null : cur));
@@ -1481,6 +1539,8 @@ export function useEpubReader(
       if (resizeFrame) window.cancelAnimationFrame(resizeFrame);
       if (hoverTimer) window.clearTimeout(hoverTimer);
       if (openDeadlineTimer) window.clearTimeout(openDeadlineTimer);
+      if (autoRetryTimer) window.clearTimeout(autoRetryTimer);
+      if (tempHighlightTimer) window.clearTimeout(tempHighlightTimer);
       try {
         renditionRef.current?.destroy();
       } catch {
@@ -1583,6 +1643,12 @@ export function useEpubReader(
     setComment(null);
   }, []);
 
+  const closeExplain = useCallback(() => setExplain(null), [setExplain]);
+  const saveExplain = useCallback(
+    (answer: string) => saveExplainCardRef.current(answer),
+    [],
+  );
+
   return {
     status,
     error,
@@ -1596,8 +1662,8 @@ export function useEpubReader(
     selection,
     hover,
     explain,
-    closeExplain: () => setExplain(null),
-    saveExplain: (answer: string) => saveExplainCardRef.current(answer),
+    closeExplain,
+    saveExplain,
     comment,
     turn,
     jumpTo,

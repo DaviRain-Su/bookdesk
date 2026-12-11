@@ -16,6 +16,51 @@ import { resolveArrowPolyline } from "./check";
 import { activeCaptionAt, type CompiledTimeline } from "./timeline";
 import { measureTextEm } from "./text";
 
+const roughCanvasCache = new WeakMap<HTMLCanvasElement, ReturnType<typeof rough.canvas>>();
+const dotPatternCache = new WeakMap<CanvasRenderingContext2D, CanvasPattern | null>();
+let dotTileCanvas: HTMLCanvasElement | null = null;
+
+function getRoughCanvas(canvas: HTMLCanvasElement) {
+  let rc = roughCanvasCache.get(canvas);
+  if (!rc) {
+    rc = rough.canvas(canvas);
+    roughCanvasCache.set(canvas, rc);
+  }
+  return rc;
+}
+
+function fillDotGrid(ctx: CanvasRenderingContext2D) {
+  let pattern = dotPatternCache.get(ctx);
+  if (pattern === undefined) {
+    pattern = null;
+    if (typeof document !== "undefined" && typeof ctx.createPattern === "function") {
+      if (!dotTileCanvas) {
+        dotTileCanvas = document.createElement("canvas");
+        dotTileCanvas.width = 32;
+        dotTileCanvas.height = 32;
+        const tileCtx = dotTileCanvas.getContext("2d");
+        if (tileCtx) {
+          tileCtx.fillStyle = "rgba(130, 122, 108, 0.14)";
+          tileCtx.fillRect(24, 24, 1.4, 1.4);
+        }
+      }
+      pattern = ctx.createPattern(dotTileCanvas, "repeat");
+    }
+    dotPatternCache.set(ctx, pattern);
+  }
+  if (pattern) {
+    ctx.fillStyle = pattern;
+    ctx.fillRect(0, 0, DIAGRAM_WIDTH, DIAGRAM_HEIGHT);
+    return;
+  }
+  ctx.fillStyle = "rgba(130, 122, 108, 0.14)";
+  for (let gx = 24; gx < DIAGRAM_WIDTH; gx += 32) {
+    for (let gy = 24; gy < DIAGRAM_HEIGHT; gy += 32) {
+      ctx.fillRect(gx, gy, 1.4, 1.4);
+    }
+  }
+}
+
 interface RenderState {
   id: string;
   type: ElementType;
@@ -383,12 +428,7 @@ export function renderDiagramFrame(
   ctx.fillStyle = options.background ?? "#fdfbf7";
   ctx.fillRect(0, 0, DIAGRAM_WIDTH, DIAGRAM_HEIGHT);
 
-  ctx.fillStyle = "rgba(130, 122, 108, 0.14)";
-  for (let gx = 24; gx < DIAGRAM_WIDTH; gx += 32) {
-    for (let gy = 24; gy < DIAGRAM_HEIGHT; gy += 32) {
-      ctx.fillRect(gx, gy, 1.4, 1.4);
-    }
-  }
+  fillDotGrid(ctx);
 
   // 顶部小标题
   if (script.title?.trim()) {
@@ -401,7 +441,7 @@ export function renderDiagramFrame(
     ctx.restore();
   }
 
-  const rc = rough.canvas(canvas);
+  const rc = getRoughCanvas(canvas);
   const { elements, order, signals } = evaluateScene(timeline, t);
 
   const lookupBox = (id: string) => {

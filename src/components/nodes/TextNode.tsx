@@ -1,8 +1,9 @@
-import { useContext, useState, type ReactNode } from "react";
+import { memo, useContext, useState, type ReactNode } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { MapPin, Quote, Share2, X } from "lucide-react";
 import { ActiveBookContext } from "../ActiveBookContext";
 import { emitBookdesk } from "../../lib/events";
+import { deleteNode, updateNode } from "./nodeActions";
 import { chapterFromSource } from "../../lib/share";
 import type { BookLocation } from "../../types";
 
@@ -20,15 +21,7 @@ export interface TextNodeData {
   [key: string]: unknown;
 }
 
-function updateNode(nodeId: string, patch: Record<string, unknown>) {
-  emitBookdesk("bookdesk:update-node", { nodeId, patch });
-}
-
-function deleteNode(nodeId: string) {
-  emitBookdesk("bookdesk:delete-node", { nodeId });
-}
-
-export default function TextNode({ id, data, selected }: NodeProps) {
+const TextNode = memo(function TextNode({ id, data, selected }: NodeProps) {
   return <TextCard id={id} data={data as TextNodeData} selected={selected}>
     <Handle type="target" position={Position.Left} className="node-handle" />
     <Handle type="source" position={Position.Right} className="node-handle" />
@@ -39,7 +32,9 @@ export default function TextNode({ id, data, selected }: NodeProps) {
     <Handle id="bottom-in" type="target" position={Position.Bottom} className="node-handle node-handle-ghost" />
     <Handle id="top-out" type="source" position={Position.Top} className="node-handle node-handle-ghost" />
   </TextCard>;
-}
+});
+
+export default TextNode;
 
 export function TextCard({ id, data: d, selected, children }: {
   id: string; data: TextNodeData; selected?: boolean; children?: ReactNode;

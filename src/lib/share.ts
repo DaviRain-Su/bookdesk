@@ -1,6 +1,3 @@
-export const SHARE_CARD_EVENT = "bookdesk:share-card";
-export const EXPORT_BOOK_EVENT = "bookdesk:export-book";
-
 /** 从书桌或全屏阅读发出的一条分享。note 为 undefined 时，对话框自己去摘录卡里找。 */
 export interface ShareCardRequest {
   bookId: string;

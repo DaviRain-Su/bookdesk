@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Database, Download, ExternalLink, Image as ImageIcon, KeyRound, Plug, RefreshCw, Trash2, X } from "lucide-react";
 import { Ai, Images, Library, type BackupInfo, type ImageStatus, type UpdateCheckResult } from "../mygo";
+import { errorText } from "../lib/format";
 
 interface Props {
   open: boolean;
@@ -12,11 +13,6 @@ const IMAGE_MODEL_PRESETS = [
   { id: "gpt-image-2.5-sunburst", label: "Sunburst" },
   { id: "gpt-image-2.5-flare", label: "Flare" },
 ] as const;
-
-function errorText(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
-}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;

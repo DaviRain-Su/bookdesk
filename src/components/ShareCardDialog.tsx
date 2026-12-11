@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Copy, ImageDown, X } from "lucide-react";
 import { Notes, Share, type ShareCardInput } from "../mygo";
 import { normalizeQuote, type ShareCardRequest } from "../lib/share";
+import { errorText, fileName } from "../lib/format";
 
 interface Props {
   request: ShareCardRequest | null;
@@ -20,16 +21,6 @@ const RATIOS = [
   { id: "square", label: "方形 1:1" },
   { id: "portrait", label: "竖图 3:4" },
 ] as const;
-
-function errorText(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
-}
-
-function fileName(path: string): string {
-  const parts = path.split(/[/\\]/);
-  return parts[parts.length - 1] || path;
-}
 
 export default function ShareCardDialog({ request, onClose, onDone, onError }: Props) {
   const [template, setTemplate] = useState<(typeof TEMPLATES)[number]["id"]>("light");

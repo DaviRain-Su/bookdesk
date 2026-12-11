@@ -1,5 +1,4 @@
 export type BookId = string;
-export type WhiteboardId = string;
 export type CardId = string;
 export type HighlightId = string;
 
@@ -46,32 +45,6 @@ export interface Card {
   sourceBookId?: BookId | null;
   characterName?: string | null;
   createdAt: number;
-  updatedAt: number;
-}
-
-export interface BoardNode {
-  id: string;
-  kind: "book" | "card";
-  bookId?: BookId | null;
-  cardId?: CardId | null;
-  x: number;
-  y: number;
-  width?: number | null;
-  height?: number | null;
-}
-
-export interface BoardEdge {
-  id: string;
-  source: string;
-  target: string;
-}
-
-export interface Whiteboard {
-  id: WhiteboardId;
-  name: string;
-  viewport: { x: number; y: number; zoom: number };
-  nodes: BoardNode[];
-  edges: BoardEdge[];
   updatedAt: number;
 }
 

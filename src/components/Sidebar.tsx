@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -8,7 +8,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { coverSrc, type LibraryBook } from "./LibraryDrawer";
+import { coverSrc, type LibraryBook } from "../lib/library";
 import type { BoardOption } from "./TopBar";
 
 interface Props {
@@ -108,7 +108,7 @@ function MovePanel({
   );
 }
 
-export default function Sidebar({
+const Sidebar = memo(function Sidebar({
   books,
   boards,
   activeBoardId,
@@ -303,4 +303,6 @@ export default function Sidebar({
       </div>
     </aside>
   );
-}
+});
+
+export default Sidebar;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import {
   ChevronLeft,
@@ -16,7 +16,7 @@ import { emitBookdesk, onBookdesk } from "../../lib/events";
 import ErrorBoundary from "../ErrorBoundary";
 import CommentPopover from "../reader/CommentPopover";
 import FindPopover from "../reader/FindPopover";
-import ExplainPopover from "../reader/ExplainPopover";
+const ExplainPopover = lazy(() => import("../reader/ExplainPopover"));
 import SelectionMenu from "../reader/SelectionMenu";
 import TocPopover from "../reader/TocPopover";
 import { useEpubReader } from "../reader/useEpubReader";
@@ -32,7 +32,7 @@ export interface BookNodeData {
   [key: string]: unknown;
 }
 
-export default function BookNode({ id, data, selected }: NodeProps) {
+const BookNode = memo(function BookNode({ id, data, selected }: NodeProps) {
   return (
     <ErrorBoundary variant="card" title="书卡显示异常" resetKey={id}>
       <BookCard id={id} data={data as BookNodeData} selected={selected}>
@@ -41,7 +41,9 @@ export default function BookNode({ id, data, selected }: NodeProps) {
       </BookCard>
     </ErrorBoundary>
   );
-}
+});
+
+export default BookNode;
 
 export function BookCard({ id, data: d, selected, children }: {
   id: string; data: BookNodeData; selected?: boolean; children?: ReactNode;
@@ -174,11 +176,13 @@ export function BookCard({ id, data: d, selected, children }: {
           <SelectionMenu selection={reader.selection} onAction={reader.runAction} />
         ) : null}
         {reader.explain ? (
-          <ExplainPopover
-            session={reader.explain}
-            onClose={reader.closeExplain}
-            onSave={reader.saveExplain}
-          />
+          <Suspense fallback={null}>
+            <ExplainPopover
+              session={reader.explain}
+              onClose={reader.closeExplain}
+              onSave={reader.saveExplain}
+            />
+          </Suspense>
         ) : null}
         {reader.comment ? (
           <CommentPopover

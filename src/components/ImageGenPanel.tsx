@@ -2,16 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { Loader2, Sparkles, X } from "lucide-react";
 import { Images } from "../mygo";
 import { emitBookdesk } from "../lib/events";
+import { errorText } from "../lib/format";
 
 interface Props {
   open: boolean;
   onClose: () => void;
   boardId?: string;
-}
-
-function errorText(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
 }
 
 const SIZE_OPTIONS = [

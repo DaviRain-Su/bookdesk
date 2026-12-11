@@ -28,10 +28,6 @@ export function highlightFill(color: string, dark = false): string {
   return dark ? def.nightFill : def.fill;
 }
 
-export function highlightLabel(color: string): string {
-  return HIGHLIGHT_COLORS.find((item) => item.id === color)?.label ?? DEFAULT_COLOR.label;
-}
-
 /**
  * 划线高亮画在书页上方的 SVG 覆盖层里，两种主题用不同的画法：
  * - 浅色：靠 multiply 把填充色压进纸色，文字保持原色。WKWebView 里 SVG

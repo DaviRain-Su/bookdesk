@@ -4,10 +4,10 @@ import {
   generateDiagramWithCheck,
   isDiagramCancelled,
   type DiagramBookRef,
-  type DiagramScript,
-} from "../lib/diagram";
+} from "../lib/diagram/generate";
+import type { DiagramScript } from "../lib/diagram/types";
 import { emitBookdesk } from "../lib/events";
-import type { LibraryBook } from "./LibraryDrawer";
+import type { LibraryBook } from "../lib/library";
 
 interface BoardCardSummary {
   id: string;

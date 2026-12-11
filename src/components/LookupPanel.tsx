@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Languages, Loader2, X } from "lucide-react";
 import { Ai, events } from "../mygo";
+import { errorText } from "../lib/format";
 
 export interface LookupRequest {
   word: string;
@@ -11,11 +12,6 @@ export interface LookupRequest {
 interface Props {
   request: LookupRequest | null;
   onClose: () => void;
-}
-
-function errorText(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
 }
 
 export default function LookupPanel({ request, onClose }: Props) {

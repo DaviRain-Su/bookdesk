@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
   ArrowLeft,
   Bookmark as BookmarkIcon,
@@ -19,7 +19,11 @@ import {
   UnfoldHorizontal,
 } from "lucide-react";
 import { Characters, Reading, type Bookmark, type Character, type ReadingSettings } from "../../mygo";
-import { convertHan } from "../../lib/han";
+import {
+  getLoadedConvertHan,
+  loadConvertHan,
+  type ConvertHanFn,
+} from "../../lib/hanLoader";
 import { emitBookdesk } from "../../lib/events";
 import type { RevealTarget } from "../../lib/reveal";
 import FindPopover from "./FindPopover";
@@ -87,6 +91,7 @@ export default function ReaderView({
   const [charactersOpen, setCharactersOpen] = useState(false);
   const [characters, setCharacters] = useState<Character[] | null>(null);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
+  const [convertFn, setConvertFn] = useState<ConvertHanFn | null>(() => getLoadedConvertHan());
   const [pageElWidth, setPageElWidth] = useState(0);
   const [scrubPreview, setScrubPreview] = useState<{
     ratio: number;
@@ -175,16 +180,31 @@ export default function ReaderView({
       onSettingsChange({ columnWidth: FULL_COLUMN_WIDTH });
     }
   };
-  const displayChapter = reader.chapter
-    ? convertHan(reader.chapter, settings.convert)
-    : "";
+  useEffect(() => {
+    if (settings.convert === "none" || convertFn) return;
+    let cancelled = false;
+    void loadConvertHan().then((fn) => {
+      if (!cancelled) setConvertFn(() => fn);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.convert, convertFn]);
+
+  const convertText = useCallback(
+    (text: string) =>
+      settings.convert !== "none" && convertFn ? convertFn(text, settings.convert) : text,
+    [settings.convert, convertFn],
+  );
+
+  const displayChapter = reader.chapter ? convertText(reader.chapter) : "";
   const displayToc = useMemo(
     () =>
       reader.toc.map((entry) => ({
         ...entry,
-        label: convertHan(entry.label, settings.convert),
+        label: convertText(entry.label),
       })),
-    [reader.toc, settings.convert],
+    [reader.toc, convertText],
   );
   const activeBookmark = reader.currentCfi
     ? (bookmarks.find((bm) => bm.cfi === reader.currentCfi) ?? null)
@@ -244,7 +264,7 @@ export default function ReaderView({
     const index = Math.min(total - 1, Math.floor(ratio * total));
     const rawLabel = reader.spineChapters[index]?.label ?? "";
     const label = rawLabel
-      ? convertHan(rawLabel, settings.convert)
+      ? convertText(rawLabel)
       : `第 ${index + 1} 章`;
     return { ratio, index, label };
   };

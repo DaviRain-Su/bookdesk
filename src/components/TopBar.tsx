@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   BookPlus,
   Check,
@@ -52,7 +52,7 @@ interface Props {
   onDeleteBoard: (id: string) => void;
 }
 
-export default function TopBar({
+const TopBar = memo(function TopBar({
   boards,
   activeBoardId,
   boardName,
@@ -329,4 +329,6 @@ export default function TopBar({
       </div>
     </header>
   );
-}
+});
+
+export default TopBar;

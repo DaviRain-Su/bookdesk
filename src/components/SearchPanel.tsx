@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Search as SearchIcon, X } from "lucide-react";
 import { Search } from "../mygo";
-import { coverSrc, type LibraryBook } from "./LibraryDrawer";
+import { coverSrc, type LibraryBook } from "../lib/library";
 import Snippet from "./Snippet";
 import type { SearchHit } from "../lib/search";
 

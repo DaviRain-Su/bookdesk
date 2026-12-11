@@ -12,11 +12,7 @@ import {
 } from "../../lib/useAskSession";
 import { clampExplainPopover } from "../../lib/popover";
 import { emitBookdesk } from "../../lib/events";
-import {
-  generateDiagramWithCheck,
-  isDiagramCancelled,
-  type DiagramScript,
-} from "../../lib/diagram";
+import { useExplainDiagram } from "../../lib/diagram/useExplainDiagram";
 import DiagramPlayer from "../diagram/DiagramPlayer";
 import type { ExplainSession } from "./useEpubReader";
 
@@ -39,19 +35,7 @@ export default function ExplainPopover({ session, onClose, onSave }: Props) {
   const sessionApi = useAskSession(request);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [drawing, setDrawing] = useState(false);
-  const [drawStatus, setDrawStatus] = useState("");
-  const [drawError, setDrawError] = useState("");
-  const [diagram, setDiagram] = useState<DiagramScript | null>(null);
-  const diagramNodeIdRef = useRef<string | null>(null);
-  const drawAbortRef = useRef<AbortController | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    return () => {
-      drawAbortRef.current?.abort();
-    };
-  }, []);
   const [host, setHost] = useState({ width: 640, height: 480 });
   useLayoutEffect(() => {
     const parent = rootRef.current?.parentElement;
@@ -107,54 +91,16 @@ export default function ExplainPopover({ session, onClose, onSave }: Props) {
     }
   };
 
-  const stopDraw = () => {
-    drawAbortRef.current?.abort();
-    drawAbortRef.current = null;
-  };
-
-  const drawDiagram = async () => {
-    if (drawing || sessionApi.sending) return;
-    const controller = new AbortController();
-    drawAbortRef.current = controller;
-    setDrawing(true);
-    setDrawError("");
-    setDrawStatus("正在构思图解…");
-    try {
-      const outcome = await generateDiagramWithCheck({
-        prompt: "把这段阅读内容和解释画成一张清晰的动态图解，突出核心概念与关系。",
-        bookId: session.bookId,
-        bookTitle: session.bookTitle,
-        selection: session.selection,
-        explanation: transcript,
-        allowFuture: sessionApi.allowFuture,
-        signal: controller.signal,
-        onStatus: setDrawStatus,
-      });
-      setDiagram(outcome.script);
-      if (!diagramNodeIdRef.current) {
-        diagramNodeIdRef.current = `diagram-${crypto.randomUUID()}`;
-      }
-      emitBookdesk("bookdesk:add-diagram-card", {
-        nodeId: diagramNodeIdRef.current,
-        script: outcome.script,
-        title: outcome.script.title,
-        bookId: session.bookId,
-        quote: session.selection,
-        source: session.source,
-        location: session.location,
-        allowFuture: sessionApi.allowFuture,
-        repaired: outcome.repaired,
-      });
-    } catch (err) {
-      if (!isDiagramCancelled(err)) {
-        setDrawError(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      if (drawAbortRef.current === controller) drawAbortRef.current = null;
-      setDrawing(false);
-      setDrawStatus("");
-    }
-  };
+  const { drawing, drawStatus, drawError, diagram, stopDraw, drawDiagram } = useExplainDiagram({
+    bookId: session.bookId,
+    bookTitle: session.bookTitle,
+    selection: session.selection,
+    source: session.source,
+    location: session.location,
+    allowFuture: sessionApi.allowFuture,
+    sending: sessionApi.sending,
+    getExplanation: () => transcript,
+  });
 
   return (
     <div

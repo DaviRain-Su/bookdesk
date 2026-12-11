@@ -1,8 +1,10 @@
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { MessageCircle, X } from "lucide-react";
 import { Library } from "../../mygo";
 import { emitBookdesk } from "../../lib/events";
+import { imageSrc } from "../../lib/library";
+import { deleteNode, updateNode } from "./nodeActions";
 
 export interface CharacterNodeData {
   characterId?: string | null;
@@ -11,14 +13,6 @@ export interface CharacterNodeData {
   description?: string | null;
   imageRelPath?: string | null;
   [key: string]: unknown;
-}
-
-function updateNode(nodeId: string, patch: Record<string, unknown>) {
-  emitBookdesk("bookdesk:update-node", { nodeId, patch });
-}
-
-function deleteNode(nodeId: string) {
-  emitBookdesk("bookdesk:delete-node", { nodeId });
 }
 
 function openChat(data: CharacterNodeData) {
@@ -30,12 +24,14 @@ function openChat(data: CharacterNodeData) {
   });
 }
 
-export default function CharacterNode({ id, data, selected }: NodeProps) {
+const CharacterNode = memo(function CharacterNode({ id, data, selected }: NodeProps) {
   return <CharacterCard id={id} data={data as CharacterNodeData} selected={selected}>
     <Handle type="target" position={Position.Left} className="node-handle" />
     <Handle type="source" position={Position.Right} className="node-handle" />
   </CharacterCard>;
-}
+});
+
+export default CharacterNode;
 
 export function CharacterCard({ id, data: d, selected, children }: {
   id: string; data: CharacterNodeData; selected?: boolean; children?: ReactNode;
@@ -97,7 +93,7 @@ export function CharacterCard({ id, data: d, selected, children }: {
           {imageName ? (
             <img
               className="character-avatar"
-              src={`books://localhost/image/${imageName}`}
+              src={imageSrc(imageName)}
               alt={d.name ?? "人物"}
               draggable={false}
             />

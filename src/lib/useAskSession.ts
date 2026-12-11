@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Ai, Chat as ChatStore, events } from "../mygo";
+import { errorText } from "./format";
 import { readReadingContext } from "./reading";
 
 export type AskMode = "ask" | "explain" | "translate";
@@ -167,11 +168,6 @@ function wireAskStream() {
     if (!appendAskTurn(payload.turnId, payload.kind, payload.text)) return;
     publishAskViews();
   });
-}
-
-function errorText(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
 }
 
 /**

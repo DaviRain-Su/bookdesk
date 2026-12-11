@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import {
   Copy,
@@ -14,16 +14,13 @@ import {
 } from "lucide-react";
 import { ActiveBookContext } from "../ActiveBookContext";
 import { emitBookdesk } from "../../lib/events";
+import { deleteNode, updateNode } from "./nodeActions";
 import ErrorBoundary from "../ErrorBoundary";
-import DiagramPlayer from "../diagram/DiagramPlayer";
-import { copyDiagramPNG, exportDiagramPNG } from "../diagram/DiagramLightbox";
-import {
-  generateDiagramWithCheck,
-  isDiagramCancelled,
-  type DiagramBookRef,
-  type DiagramScript,
-} from "../../lib/diagram";
+import type { DiagramBookRef } from "../../lib/diagram/generate";
+import type { DiagramScript } from "../../lib/diagram/types";
 import type { BookLocation } from "../../types";
+
+const DiagramPlayer = lazy(() => import("../diagram/DiagramPlayer"));
 
 export interface DiagramNodeData {
   title?: string;
@@ -44,19 +41,11 @@ export interface DiagramNodeData {
   [key: string]: unknown;
 }
 
-function updateNode(nodeId: string, patch: Record<string, unknown>) {
-  emitBookdesk("bookdesk:update-node", { nodeId, patch });
-}
-
-function deleteNode(nodeId: string) {
-  emitBookdesk("bookdesk:delete-node", { nodeId });
-}
-
 function notifyToast(message: string, kind: "info" | "error" = "info") {
   emitBookdesk("bookdesk:toast", { message, kind });
 }
 
-export default function DiagramNode({ id, data, selected }: NodeProps) {
+const DiagramNode = memo(function DiagramNode({ id, data, selected }: NodeProps) {
   return (
     <ErrorBoundary variant="card" title="图解显示异常" resetKey={id}>
       <DiagramCard id={id} data={data as DiagramNodeData} selected={selected}>
@@ -65,7 +54,9 @@ export default function DiagramNode({ id, data, selected }: NodeProps) {
       </DiagramCard>
     </ErrorBoundary>
   );
-}
+});
+
+export default DiagramNode;
 
 export function DiagramCard({
   id,
@@ -110,7 +101,12 @@ export function DiagramCard({
     setRefining(true);
     setError("");
     setStatus("正在按要求微调…");
+    let isCancelled: ((err: unknown) => boolean) | null = null;
     try {
+      const { generateDiagramWithCheck, isDiagramCancelled } = await import(
+        "../../lib/diagram/generate"
+      );
+      isCancelled = isDiagramCancelled;
       const outcome = await generateDiagramWithCheck({
         prompt: instruction,
         bookId: d.sourceBookId ?? "",
@@ -133,7 +129,7 @@ export function DiagramCard({
       setRefineInput("");
       setRefineOpen(false);
     } catch (err) {
-      if (!isDiagramCancelled(err)) {
+      if (!isCancelled?.(err)) {
         setError(err instanceof Error ? err.message : String(err));
       }
     } finally {
@@ -162,6 +158,7 @@ export function DiagramCard({
   const handleCopyPNG = async () => {
     if (!script) return;
     try {
+      const { copyDiagramPNG } = await import("../../lib/diagram/exportPng");
       await copyDiagramPNG(script);
       notifyToast("已复制图解图片");
     } catch (err) {
@@ -172,6 +169,7 @@ export function DiagramCard({
   const handleSavePNG = async () => {
     if (!script) return;
     try {
+      const { exportDiagramPNG } = await import("../../lib/diagram/exportPng");
       const res = await exportDiagramPNG(script, heading);
       if (res.saved) notifyToast("已保存图解图片");
     } catch (err) {
@@ -257,54 +255,56 @@ export function DiagramCard({
       </header>
 
       {script ? (
-        <DiagramPlayer
-          script={script}
-          extraActions={
-            <>
-              {d.previousScript ? (
+        <Suspense fallback={<div className="diagram-empty">正在加载图解…</div>}>
+          <DiagramPlayer
+            script={script}
+            extraActions={
+              <>
+                {d.previousScript ? (
+                  <button
+                    type="button"
+                    className="diagram-refine-toggle"
+                    onClick={revertPrevious}
+                    title="退回到微调前的上一版图解"
+                  >
+                    <Undo2 size={12} />
+                    撤回
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="diagram-refine-toggle"
-                  onClick={revertPrevious}
-                  title="退回到微调前的上一版图解"
+                  onClick={() => {
+                    emitBookdesk("bookdesk:layout-diagram-on-board", {
+                      script,
+                      anchorNodeId: id,
+                      bookId: d.sourceBookId ?? null,
+                      source: d.source || heading,
+                      quoteLocation: d.quoteLocation ?? null,
+                      sourceCardIds: d.sourceCardIds,
+                    });
+                  }}
+                  title="把图解里的节点和连线拆成书桌上可自由编辑的真实卡片"
                 >
-                  <Undo2 size={12} />
-                  撤回
+                  <LayoutGrid size={12} />
+                  拆成卡片
                 </button>
-              ) : null}
-              <button
-                type="button"
-                className="diagram-refine-toggle"
-                onClick={() => {
-                  emitBookdesk("bookdesk:layout-diagram-on-board", {
-                    script,
-                    anchorNodeId: id,
-                    bookId: d.sourceBookId ?? null,
-                    source: d.source || heading,
-                    quoteLocation: d.quoteLocation ?? null,
-                    sourceCardIds: d.sourceCardIds,
-                  });
-                }}
-                title="把图解里的节点和连线拆成书桌上可自由编辑的真实卡片"
-              >
-                <LayoutGrid size={12} />
-                拆成卡片
-              </button>
-              <button
-                type="button"
-                className={`diagram-refine-toggle ${refineOpen ? "is-active" : ""}`}
-                onClick={() => {
-                  setError("");
-                  setRefineOpen((v) => !v);
-                }}
-                title="通过一句话微调这张图解"
-              >
-                <PencilLine size={12} />
-                微调
-              </button>
-            </>
-          }
-        />
+                <button
+                  type="button"
+                  className={`diagram-refine-toggle ${refineOpen ? "is-active" : ""}`}
+                  onClick={() => {
+                    setError("");
+                    setRefineOpen((v) => !v);
+                  }}
+                  title="通过一句话微调这张图解"
+                >
+                  <PencilLine size={12} />
+                  微调
+                </button>
+              </>
+            }
+          />
+        </Suspense>
       ) : (
         <div className="diagram-empty">图解内容缺失</div>
       )}

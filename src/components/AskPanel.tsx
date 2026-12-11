@@ -1,20 +1,6 @@
-import { useEffect, useRef, useState } from "react";
 import { Languages, Lightbulb, PenTool, Send, Sparkles, Square, X } from "lucide-react";
-import {
-  askScopeHint,
-  DETAIL_QUESTION,
-  formatAskTranscript,
-  MODE_LABEL,
-  useAskSession,
-  type AskMode,
-  type AskRequest,
-} from "../lib/useAskSession";
-import {
-  generateDiagramWithCheck,
-  isDiagramCancelled,
-  type DiagramScript,
-} from "../lib/diagram";
-import { emitBookdesk } from "../lib/events";
+import { useAskSession, askScopeHint, DETAIL_QUESTION, formatAskTranscript, MODE_LABEL, type AskMode, type AskRequest } from "../lib/useAskSession";
+import { useExplainDiagram } from "../lib/diagram/useExplainDiagram";
 import DiagramPlayer from "./diagram/DiagramPlayer";
 
 export type { AskMode, AskRequest };
@@ -49,77 +35,17 @@ export default function AskPanel({ request, onClose }: Props) {
   const mode = request?.mode ?? "ask";
   const Icon = MODE_ICON[mode];
   const streaming = sending && streamText.length > 0;
-  const [drawing, setDrawing] = useState(false);
-  const [drawStatus, setDrawStatus] = useState("");
-  const [drawError, setDrawError] = useState("");
-  const [diagram, setDiagram] = useState<DiagramScript | null>(null);
-  const diagramNodeIdRef = useRef<string | null>(null);
-  const drawAbortRef = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    drawAbortRef.current?.abort();
-    drawAbortRef.current = null;
-    diagramNodeIdRef.current = null;
-    setDrawing(false);
-    setDrawStatus("");
-    setDrawError("");
-    setDiagram(null);
-  }, [request?.bookId, request?.mode, request?.selection]);
-
-  useEffect(() => {
-    return () => {
-      drawAbortRef.current?.abort();
-    };
-  }, []);
-
-  const stopDraw = () => {
-    drawAbortRef.current?.abort();
-    drawAbortRef.current = null;
-  };
-
-  const drawDiagram = async () => {
-    if (!request || drawing || sending) return;
-    const controller = new AbortController();
-    drawAbortRef.current = controller;
-    setDrawing(true);
-    setDrawError("");
-    setDrawStatus("正在构思图解…");
-    try {
-      const transcript = formatAskTranscript(messages);
-      const outcome = await generateDiagramWithCheck({
-        prompt: "把这段阅读内容和解释画成一张清晰的动态图解，突出核心概念与关系。",
-        bookId: request.bookId,
-        bookTitle: request.bookTitle,
-        selection: request.selection,
-        explanation: transcript,
-        allowFuture,
-        signal: controller.signal,
-        onStatus: setDrawStatus,
-      });
-      setDiagram(outcome.script);
-      if (!diagramNodeIdRef.current) {
-        diagramNodeIdRef.current = `diagram-${crypto.randomUUID()}`;
-      }
-      emitBookdesk("bookdesk:add-diagram-card", {
-        nodeId: diagramNodeIdRef.current,
-        script: outcome.script,
-        title: outcome.script.title,
-        bookId: request.bookId,
-        quote: request.selection,
-        source: request.bookTitle,
-        allowFuture,
-        repaired: outcome.repaired,
-      });
-    } catch (err) {
-      if (!isDiagramCancelled(err)) {
-        setDrawError(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      if (drawAbortRef.current === controller) drawAbortRef.current = null;
-      setDrawing(false);
-      setDrawStatus("");
-    }
-  };
+  const { drawing, drawStatus, drawError, diagram, stopDraw, drawDiagram } = useExplainDiagram({
+    bookId: request?.bookId ?? "",
+    bookTitle: request?.bookTitle ?? "",
+    selection: request?.selection ?? "",
+    source: request?.bookTitle ?? "",
+    allowFuture,
+    sending,
+    enabled: Boolean(request),
+    resetKey: `${request?.bookId ?? ""}\0${request?.mode ?? ""}\0${request?.selection ?? ""}`,
+    getExplanation: () => formatAskTranscript(messages),
+  });
 
   return (
     <>

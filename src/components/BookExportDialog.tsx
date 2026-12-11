@@ -1,22 +1,13 @@
 import { useEffect, useState } from "react";
 import { FileText, X } from "lucide-react";
 import { Share, type BookExportChoice, type BookShareItem } from "../mygo";
+import { errorText, fileName } from "../lib/format";
 
 interface Props {
   bookId: string | null;
   onClose: () => void;
   onDone: (message: string) => void;
   onError: (message: string) => void;
-}
-
-function errorText(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
-}
-
-function fileName(path: string): string {
-  const parts = path.split(/[/\\]/);
-  return parts[parts.length - 1] || path;
 }
 
 export default function BookExportDialog({ bookId, onClose, onDone, onError }: Props) {

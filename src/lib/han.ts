@@ -16,19 +16,25 @@ function buildMap(pairs: string): Map<string, string> {
   for (let i = 0; i + 1 < chars.length; i += 2) {
     const key = chars[i];
     const value = chars[i + 1];
-    if (key === undefined || value === undefined) continue;
+    if (key === undefined || value === undefined || key === value) continue;
     map.set(key, value);
   }
   return map;
 }
 
-const S2T = buildMap(S2T_PAIRS);
-const T2S = buildMap(T2S_PAIRS);
+let s2tMap: Map<string, string> | null = null;
+let t2sMap: Map<string, string> | null = null;
+
+function getMap(mode: HanConvertMode | string): Map<string, string> | null {
+  if (mode === "traditional") return (s2tMap ??= buildMap(S2T_PAIRS));
+  if (mode === "simplified") return (t2sMap ??= buildMap(T2S_PAIRS));
+  return null;
+}
 
 /** 把一段文字按显示模式转换；不认识的字符原样保留。 */
 export function convertHan(text: string, mode: HanConvertMode | string): string {
   if (!text || mode === "none") return text;
-  const map = mode === "traditional" ? S2T : mode === "simplified" ? T2S : null;
+  const map = getMap(mode);
   if (!map) return text;
   let out = "";
   for (const ch of text) {

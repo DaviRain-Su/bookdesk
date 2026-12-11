@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { renderDiagramFrame } from "../../lib/diagram/renderer";
+import { compileDiagramTimeline } from "../../lib/diagram/timeline";
 import {
   DIAGRAM_HEIGHT,
   DIAGRAM_WIDTH,
-  compileDiagramTimeline,
-  renderDiagramFrame,
   type DiagramScript,
-} from "../../lib/diagram";
+} from "../../lib/diagram/types";
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from "lucide-react";
 
 interface Props {
@@ -18,6 +18,14 @@ interface Props {
   keyboardControls?: boolean;
   /** 右侧额外动作按钮（例如画布卡片里的「微调」按钮）。 */
   extraActions?: React.ReactNode;
+}
+
+function stepIndexAt(starts: number[], t: number): number {
+  let idx = 0;
+  for (let i = 0; i < starts.length; i++) {
+    if (t >= starts[i]! - 0.02) idx = i;
+  }
+  return idx;
 }
 
 function formatClock(sec: number): string {
@@ -52,22 +60,30 @@ export default function DiagramPlayer({
     startedAtRef.current = performance.now() - initTime * 1000;
   }, [script, timeline.duration, autoPlay]);
 
-  // 渲染当前时间帧
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const targetW = Math.round(DIAGRAM_WIDTH * dpr);
-    const targetH = Math.round(DIAGRAM_HEIGHT * dpr);
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
-    }
-    const showCaption = playing || time < timeline.duration - 0.05;
-    renderDiagramFrame(canvas, script, timeline, time, { showCaption });
-  }, [script, timeline, time, playing]);
+  const renderAt = useCallback(
+    (t: number, isPlaying: boolean) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const targetW = Math.round(DIAGRAM_WIDTH * dpr);
+      const targetH = Math.round(DIAGRAM_HEIGHT * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      const showCaption = isPlaying || t < timeline.duration - 0.05;
+      renderDiagramFrame(canvas, script, timeline, t, { showCaption });
+    },
+    [script, timeline],
+  );
 
-  // 播放循环
+  // 静止/拖拽/切步时渲染当前时间帧；播放中由 RAF 循环直接绘制 canvas 避免每帧触发 React 重渲染。
+  useEffect(() => {
+    if (playing) return;
+    renderAt(time, false);
+  }, [renderAt, time, playing]);
+
+  // 播放循环：canvas 保持 60fps，仅以 ~10fps（及跨步/结束时）同步进度条与时钟 UI。
   useEffect(() => {
     if (!playing) {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
@@ -76,11 +92,21 @@ export default function DiagramPlayer({
     }
     const startOffset = timeRef.current >= timeline.duration - 0.02 ? 0 : timeRef.current;
     startedAtRef.current = performance.now() - startOffset * 1000;
+    let lastUiSync = performance.now();
+    let lastUiStep = stepIndexAt(timeline.stepStarts, startOffset);
+    renderAt(startOffset, true);
     const tick = (now: number) => {
       const next = Math.min(timeline.duration, (now - startedAtRef.current) / 1000);
       timeRef.current = next;
-      setTime(next);
-      if (next >= timeline.duration) {
+      const stillPlaying = next < timeline.duration;
+      renderAt(next, stillPlaying);
+      const nextStep = stepIndexAt(timeline.stepStarts, next);
+      if (!stillPlaying || nextStep !== lastUiStep || now - lastUiSync >= 100) {
+        lastUiSync = now;
+        lastUiStep = nextStep;
+        setTime(next);
+      }
+      if (!stillPlaying) {
         setPlaying(false);
         return;
       }
@@ -91,7 +117,7 @@ export default function DiagramPlayer({
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     };
-  }, [playing, timeline.duration]);
+  }, [playing, timeline.duration, timeline.stepStarts, renderAt]);
 
   // 计算每一步的结束定格点（用于「上一步 / 下一步」按步查看，完整展示该步动作与字幕）。
   const stepEndpoints = useMemo(() => {
@@ -104,14 +130,10 @@ export default function DiagramPlayer({
     });
   }, [timeline]);
 
-  const currentStepIndex = useMemo(() => {
-    const starts = timeline.stepStarts;
-    let idx = 0;
-    for (let i = 0; i < starts.length; i++) {
-      if (time >= starts[i]! - 0.02) idx = i;
-    }
-    return idx;
-  }, [timeline.stepStarts, time]);
+  const currentStepIndex = useMemo(
+    () => stepIndexAt(timeline.stepStarts, time),
+    [timeline.stepStarts, time],
+  );
 
   const togglePlay = useCallback(() => {
     if (playing) {

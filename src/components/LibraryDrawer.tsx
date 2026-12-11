@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { BookOpen, BookPlus, FileOutput, FolderInput, Plus, Trash2, X } from "lucide-react";
-import type { BookProgress } from "../mygo";
-import { emitBookdesk } from "../lib/events";
+import { Reading, type BookProgress } from "../mygo";
+import { emitBookdesk, onBookdesk } from "../lib/events";
 import {
   bookReadingStatus,
   filterAndSortBooks,
@@ -9,14 +9,8 @@ import {
   type LibraryStatusFilter,
 } from "../lib/libraryFilter";
 
-export interface LibraryBook {
-  id: string;
-  title: string;
-  author: string | null;
-  coverRelPath: string | null;
-  collection: string | null;
-  importedAt?: number;
-}
+import { coverSrc, type LibraryBook } from "../lib/library";
+export { coverSrc, type LibraryBook } from "../lib/library";
 
 interface Props {
   open: boolean;
@@ -30,10 +24,6 @@ interface Props {
   onDelete: (book: LibraryBook) => void;
 }
 
-export function coverSrc(book: LibraryBook): string | null {
-  return book.coverRelPath ? `books://localhost/cover/${book.id}` : null;
-}
-
 const STATUS_OPTIONS: { id: LibraryStatusFilter; label: string }[] = [
   { id: "all", label: "全部" },
   { id: "reading", label: "在读" },
@@ -44,7 +34,7 @@ const STATUS_OPTIONS: { id: LibraryStatusFilter; label: string }[] = [
 export default function LibraryDrawer({
   open,
   books,
-  progressByBook = {},
+  progressByBook,
   onClose,
   onAdd,
   onRead,
@@ -55,10 +45,46 @@ export default function LibraryDrawer({
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<LibraryStatusFilter>("all");
   const [sort, setSort] = useState<LibrarySort>("recent");
+  const [loadedProgress, setLoadedProgress] = useState<Record<string, BookProgress>>({});
+
+  useEffect(() => {
+    if (!open || progressByBook) return;
+    let cancelled = false;
+    void Promise.resolve()
+      .then(() => Reading.listProgress())
+      .then((list) => {
+        if (cancelled || !Array.isArray(list)) return;
+        const next: Record<string, BookProgress> = {};
+        for (const p of list) next[p.bookId] = p;
+        setLoadedProgress(next);
+      })
+      .catch(() => {});
+    const offProgress = onBookdesk("bookdesk:book-progress", (detail) => {
+      if (!detail?.bookId || !detail.cfi) return;
+      const bookId = detail.bookId;
+      setLoadedProgress((prev) => ({
+        ...prev,
+        [bookId]: {
+          bookId,
+          cfi: detail.cfi,
+          spineIndex: detail.spineIndex ?? 0,
+          percent: detail.percent ?? 0,
+          chapter: detail.chapter ?? "",
+          updatedAt: Date.now(),
+        },
+      }));
+    });
+    return () => {
+      cancelled = true;
+      offProgress();
+    };
+  }, [open, books, progressByBook]);
+
+  const effectiveProgress = progressByBook ?? loadedProgress;
 
   const shownBooks = useMemo(
-    () => filterAndSortBooks(books, progressByBook, { query, sort, status }),
-    [books, progressByBook, query, sort, status],
+    () => filterAndSortBooks(books, effectiveProgress, { query, sort, status }),
+    [books, effectiveProgress, query, sort, status],
   );
 
   return (
@@ -155,7 +181,7 @@ export default function LibraryDrawer({
           ) : (
             shownBooks.map((book) => {
               const src = coverSrc(book);
-              const progress = progressByBook[book.id];
+              const progress = effectiveProgress[book.id];
               const readStatus = bookReadingStatus(progress);
               const statusTag =
                 readStatus === "finished"
