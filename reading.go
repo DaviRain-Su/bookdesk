@@ -132,19 +132,15 @@ func normalizeReadingSettings(s ReadingSettings) ReadingSettings {
 
 func (Reading) GetState(ctx context.Context) (ReadingState, error) {
 	state := ReadingState{LastMode: "desk"}
-	mode, err := getSetting(readingModeKey)
+	vals, err := getSettings(readingModeKey, readingLastBookKey)
 	if err != nil {
 		return state, err
 	}
-	if mode != nil && *mode == "reader" {
+	if vals[readingModeKey] == "reader" {
 		state.LastMode = "reader"
 	}
-	book, err := getSetting(readingLastBookKey)
-	if err != nil {
-		return state, err
-	}
-	if book != nil {
-		state.LastBookID = strings.TrimSpace(*book)
+	if book, ok := vals[readingLastBookKey]; ok {
+		state.LastBookID = strings.TrimSpace(book)
 	}
 	return state, nil
 }

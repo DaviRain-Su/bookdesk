@@ -44,6 +44,9 @@ func cleanupSubprocesses() {
 		nativeCancel("")
 		acpStop()
 		builtinCancel("")
+		if database != nil {
+			_ = database.Close()
+		}
 	})
 }
 

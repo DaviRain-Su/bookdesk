@@ -73,17 +73,9 @@ var openAIIdleTimeout = 5 * time.Minute
 // openAIWatchdogStart 只给测试用。看门狗一启动就调用，Stream 会等到它返回。
 var openAIWatchdogStart func()
 
-// 从默认 Transport 克隆，才能沿用 HTTP(S)_PROXY，并复用连接。
-func newOpenAITransport() *http.Transport {
-	if base, ok := http.DefaultTransport.(*http.Transport); ok {
-		return base.Clone()
-	}
-	return &http.Transport{Proxy: http.ProxyFromEnvironment, IdleConnTimeout: 90 * time.Second}
-}
-
 var (
-	openAITransport  = newOpenAITransport()
-	openAIHTTPClient = &http.Client{Transport: openAITransport}
+	httpClient   = &http.Client{}
+	httpClient5m = &http.Client{Timeout: 5 * time.Minute}
 )
 
 func chatCompletionsURL(base string) string {
@@ -232,7 +224,7 @@ func (openaiCompatProvider) Stream(ctx context.Context, win *mygo.Window, turnID
 		httpReq.Header.Set("authorization", "Bearer "+authKey)
 	}
 
-	resp, err := openAIHTTPClient.Do(httpReq)
+	resp, err := httpClient.Do(httpReq)
 	if err != nil {
 		return classifyOpenAIFailure(ctx, userStopped.Load(), idleFired.Load(), "")
 	}
@@ -357,7 +349,14 @@ func classifyOpenAIEnd(parent context.Context, userStopped, idleFired, sawDone b
 
 // streamHTTP 把非 Agent 的对话交给当前引擎：openai 走兼容通道，其余走 Anthropic。
 func streamHTTP(ctx context.Context, sessionKey, turnID, system, user, memoryUser, effort string, maxTokens int64, remember bool) ChatReply {
-	engine := readSetting(settingEngine, defaultEngine)
+	vals := readSettings(
+		settingEngine,
+		settingOpenAIModel,
+		settingOpenAIBase,
+		settingModel,
+		settingBaseURL,
+	)
+	engine := settingFromMap(vals, settingEngine, defaultEngine)
 	var provider Provider
 	req := ChatRequest{
 		System:    system,
@@ -365,8 +364,8 @@ func streamHTTP(ctx context.Context, sessionKey, turnID, system, user, memoryUse
 		Effort:    effort,
 	}
 	if engine == engineOpenAI {
-		req.Model = readSetting(settingOpenAIModel, "")
-		req.BaseURL = readSetting(settingOpenAIBase, "")
+		req.Model = settingFromMap(vals, settingOpenAIModel, "")
+		req.BaseURL = settingFromMap(vals, settingOpenAIBase, "")
 		if strings.TrimSpace(req.Model) == "" {
 			return ChatReply{OK: false, Message: "还没有填写模型名。打开设置，在 OpenAI 兼容里填本地模型的名字。"}
 		}
@@ -383,18 +382,20 @@ func streamHTTP(ctx context.Context, sessionKey, turnID, system, user, memoryUse
 			return missingKeyReply()
 		}
 		req.APIKey = *key
-		req.Model = readSetting(settingModel, defaultModel)
-		req.BaseURL = readSetting(settingBaseURL, defaultBaseURL)
+		req.Model = settingFromMap(vals, settingModel, defaultModel)
+		req.BaseURL = settingFromMap(vals, settingBaseURL, defaultBaseURL)
 		provider = anthropicProvider{}
 	}
 
 	messages := []anthropicMessage{{Role: "user", Content: user}}
 	if sessionKey != "" {
 		// 内存会话为空时先从落库历史回填：app 重启后内置引擎的记忆不丢。
-		if len(builtinSession(sessionKey)) == 0 {
+		history := builtinSession(sessionKey)
+		if len(history) == 0 {
 			builtinRestoreFromDB(sessionKey)
+			history = builtinSession(sessionKey)
 		}
-		messages = append(builtinSession(sessionKey), messages...)
+		messages = append(history, messages...)
 	}
 	req.Messages = messages
 	reply := provider.Stream(ctx, mygo.CallerWindow(ctx), turnID, req)

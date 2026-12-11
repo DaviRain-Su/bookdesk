@@ -147,12 +147,7 @@ func importFolderFor(win *mygo.Window, dir string) (ImportFolderResult, error) {
 			emitProgress(win, int64(i+1), total, parsed.Title)
 			continue
 		}
-		var book Book
-		if epubBytes != nil {
-			book, err = saveParsedEpubBytes(parsed, epubBytes)
-		} else {
-			book, err = saveParsedBook(path, parsed)
-		}
+		book, err := saveParsedBook(path, epubBytes, parsed)
 		if err != nil {
 			result.Errors = append(result.Errors, ImportError{Path: path, Message: importErrorMessage(err)})
 			continue
@@ -265,8 +260,6 @@ func importErrorMessage(err error) string {
 		return "不是有效的 MOBI / AZW3 文件"
 	case errMissingContainer, errMissingOPF:
 		return "EPUB 结构不完整，找不到书籍内容"
-	case errBadPackage:
-		return "EPUB 内容无法解析"
 	}
 	if os.IsNotExist(err) {
 		return "文件不存在"
@@ -277,9 +270,8 @@ func importErrorMessage(err error) string {
 	return "导入失败"
 }
 
-// parseBookFile 按扩展名解析书籍文件。MOBI/AZW3 先转成 EPUB 字节流，
-// 用临时文件走 parseEpub，第二个返回值是转换出的 EPUB（落库用）；
-// EPUB 时第二个返回值为 nil，直接落原文件。
+// parseBookFile 按扩展名解析书籍文件。MOBI/AZW3 转成 EPUB 字节流后直接在内存解析，
+// 第二个返回值是转换出的 EPUB（落库用）；EPUB 时第二个返回值为 nil，直接落原文件。
 func parseBookFile(path string) (*epubParsed, []byte, error) {
 	switch extensionLower(path) {
 	case ".epub":
@@ -290,20 +282,7 @@ func parseBookFile(path string) (*epubParsed, []byte, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		tmp, err := os.CreateTemp("", "bookdesk-import-*.epub")
-		if err != nil {
-			return nil, nil, err
-		}
-		tmpPath := tmp.Name()
-		defer os.Remove(tmpPath)
-		if _, err := tmp.Write(epubBytes); err != nil {
-			tmp.Close()
-			return nil, nil, err
-		}
-		if err := tmp.Close(); err != nil {
-			return nil, nil, err
-		}
-		parsed, err := parseEpub(tmpPath)
+		parsed, err := parseEpubBytes(epubBytes)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -315,42 +294,14 @@ func parseBookFile(path string) (*epubParsed, []byte, error) {
 // importOne 导入单个文件并落库。MOBI/AZW3 落库的是转换后的 EPUB，
 // 阅读体验和 EPUB 完全一致。
 func importOne(path string) (Book, error) {
-	switch extensionLower(path) {
-	case ".epub":
-		parsed, err := parseEpub(path)
-		if err != nil {
-			return Book{}, err
-		}
-		return saveParsedBook(path, parsed)
-	case ".mobi", ".azw3", ".prc", ".azw":
-		parsed, epubBytes, err := parseBookFile(path)
-		if err != nil {
-			return Book{}, err
-		}
-		return saveParsedEpubBytes(parsed, epubBytes)
-	}
-	return Book{}, errNotEpub
-}
-
-// saveParsedEpubBytes 把转换出的 EPUB 字节落成 book.epub 并入库。
-func saveParsedEpubBytes(parsed *epubParsed, epubBytes []byte) (Book, error) {
-	tmp, err := os.CreateTemp("", "bookdesk-save-*.epub")
+	parsed, epubBytes, err := parseBookFile(path)
 	if err != nil {
 		return Book{}, err
 	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if _, err := tmp.Write(epubBytes); err != nil {
-		tmp.Close()
-		return Book{}, err
-	}
-	if err := tmp.Close(); err != nil {
-		return Book{}, err
-	}
-	return saveParsedBook(tmpPath, parsed)
+	return saveParsedBook(path, epubBytes, parsed)
 }
 
-func saveParsedBook(path string, parsed *epubParsed) (Book, error) {
+func saveParsedBook(path string, epubBytes []byte, parsed *epubParsed) (Book, error) {
 	id := newID("book")
 	bookDir := filepath.Join(booksDir, id)
 	if err := ensureDir(bookDir); err != nil {
@@ -364,7 +315,11 @@ func saveParsedBook(path string, parsed *epubParsed) (Book, error) {
 	}()
 
 	destEpub := filepath.Join(bookDir, "book.epub")
-	if err := copyFile(path, destEpub); err != nil {
+	if epubBytes != nil {
+		if err := writeFile(destEpub, epubBytes); err != nil {
+			return Book{}, err
+		}
+	} else if err := copyFile(path, destEpub); err != nil {
 		return Book{}, err
 	}
 
@@ -572,7 +527,7 @@ func handleBooksProtocol(w http.ResponseWriter, r *http.Request) {
 		respondFile(w, r, *book.CoverRelPath)
 	case strings.HasPrefix(p, "/image/"):
 		name := strings.TrimPrefix(p, "/image/")
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
+		if !isSafeID(name) {
 			http.Error(w, "bad path", http.StatusBadRequest)
 			return
 		}

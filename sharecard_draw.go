@@ -74,6 +74,8 @@ func paletteFor(template string, accent color.RGBA) sharePalette {
 // shareFontSet 按顺序试字形：先用同时有中英文的字体，否则拉丁字体画英文、中文字体画汉字。
 type shareFontSet struct {
 	fonts []*opentype.Font
+	mu    sync.Mutex
+	cache map[float64]*shareFaces
 }
 
 type shareFaces struct {
@@ -142,6 +144,9 @@ func loadShareFonts() (*shareFontSet, error) {
 					cjk, cjkScore = f, score
 				}
 			}
+			if both != nil && bothScore >= 10 {
+				break
+			}
 		}
 		set := &shareFontSet{}
 		if both != nil {
@@ -206,19 +211,39 @@ func (s *shareFontSet) open(size float64) (*shareFaces, error) {
 	return out, nil
 }
 
+func (s *shareFontSet) cached(size float64) (*shareFaces, error) {
+	if s.cache == nil {
+		s.cache = make(map[float64]*shareFaces, 6)
+	}
+	if faces, ok := s.cache[size]; ok {
+		return faces, nil
+	}
+	faces, err := s.open(size)
+	if err != nil {
+		return nil, err
+	}
+	s.cache[size] = faces
+	return faces, nil
+}
+
 func (s *shareFaces) Close() {
 	for _, face := range s.faces {
 		_ = face.Close()
 	}
 }
 
-func (s *shareFaces) faceFor(r rune) (font.Face, bool) {
+func (s *shareFaces) faceAdvance(r rune) (font.Face, fixed.Int26_6, bool) {
 	for _, face := range s.faces {
-		if _, ok := face.GlyphAdvance(r); ok {
-			return face, true
+		if adv, ok := face.GlyphAdvance(r); ok {
+			return face, adv, true
 		}
 	}
-	return nil, false
+	return nil, 0, false
+}
+
+func (s *shareFaces) faceFor(r rune) (font.Face, bool) {
+	face, _, ok := s.faceAdvance(r)
+	return face, ok
 }
 
 func (s *shareFaces) Width(text string) float64 {
@@ -227,16 +252,12 @@ func (s *shareFaces) Width(text string) float64 {
 	var prev font.Face
 	var prevR rune
 	for _, r := range text {
-		face, ok := s.faceFor(r)
-		if !ok {
+		face, adv, ok := s.faceAdvance(r)
+		if !ok || adv <= 0 {
 			continue
 		}
 		if prev == face {
 			width += face.Kern(prevR, r)
-		}
-		adv, ok := face.GlyphAdvance(r)
-		if !ok || adv <= 0 {
-			continue
 		}
 		width += adv
 		prev, prevR = face, r
@@ -271,37 +292,35 @@ func renderShareCard(in ShareCardInput) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	fonts.mu.Lock()
+	defer fonts.mu.Unlock()
+
 	w, h := cardPixelSize(in.Ratio)
 	vertical := normalizeTemplate(in.Template) == "vertical"
 	quoteSize, noteSize, metaSize, footerSize := 46.0, 28.0, 26.0, 20.0
 	if vertical {
 		quoteSize, noteSize = 40, 30
 	}
-	qFace, err := fonts.open(quoteSize)
+	qFace, err := fonts.cached(quoteSize)
 	if err != nil {
 		return nil, err
 	}
-	defer qFace.Close()
-	nFace, err := fonts.open(noteSize)
+	nFace, err := fonts.cached(noteSize)
 	if err != nil {
 		return nil, err
 	}
-	defer nFace.Close()
-	mFace, err := fonts.open(metaSize)
+	mFace, err := fonts.cached(metaSize)
 	if err != nil {
 		return nil, err
 	}
-	defer mFace.Close()
-	fFace, err := fonts.open(footerSize)
+	fFace, err := fonts.cached(footerSize)
 	if err != nil {
 		return nil, err
 	}
-	defer fFace.Close()
-	kFace, err := fonts.open(22)
+	kFace, err := fonts.cached(22)
 	if err != nil {
 		return nil, err
 	}
-	defer kFace.Close()
 
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	pal := paletteFor(in.Template, highlightAccent(in.Color))
@@ -335,14 +354,19 @@ func layoutHorizontalCard(in ShareCardInput, w, h int, qFace, nFace, mFace, fFac
 	if chapter != "" {
 		bottom += metaLH
 	}
-	include := in.IncludeNote && strings.TrimSpace(in.Note) != ""
+	note := ""
+	if in.IncludeNote {
+		note = strings.TrimSpace(sanitizeShareText(in.Note))
+	}
 	maxNote := 4
 	if normalizeRatio(in.Ratio) == "portrait" {
 		maxNote = 5
 	}
 	noteH := 0
-	if include {
-		noteLines, _ := wrapText(strings.TrimSpace(in.Note), textW-36, nFace.Width, maxNote)
+	var noteLines []string
+	var noteTrunc bool
+	if note != "" {
+		noteLines, noteTrunc = wrapText(note, textW-36, nFace.Width, maxNote)
 		if len(noteLines) > 0 {
 			noteH = len(noteLines)*nLH + 44 + 28
 		}
@@ -351,12 +375,20 @@ func layoutHorizontalCard(in ShareCardInput, w, h int, qFace, nFace, mFace, fFac
 	if maxQuote < 2 {
 		maxQuote = 2
 	}
-	return layoutShareCardContent(in, shareLayoutLimits{
+	inWithoutNote := in
+	inWithoutNote.IncludeNote = false
+	content := layoutShareCardContent(inWithoutNote, shareLayoutLimits{
 		MaxQuoteWidth: textW,
 		MaxNoteWidth:  textW - 36,
 		MaxQuoteLines: maxQuote,
 		MaxNoteLines:  maxNote,
 	}, qFace.Width, nFace.Width)
+	if note != "" {
+		content.IncludeNote = true
+		content.NoteLines = noteLines
+		content.NoteTruncated = noteTrunc
+	}
+	return content
 }
 
 func layoutVerticalCard(in ShareCardInput, w, h int, qFace, nFace *shareFaces) ShareCardContent {
@@ -626,21 +658,41 @@ func drawText(img *image.RGBA, faces *shareFaces, col color.Color, text string, 
 		return
 	}
 	text = sanitizeShareText(text)
-	dot := fixed.P(x, baseline)
+	d := font.Drawer{Dst: img, Src: image.NewUniform(col), Dot: fixed.P(x, baseline)}
 	var prev font.Face
 	var prevR rune
-	src := image.NewUniform(col)
-	for _, r := range text {
+	var runFace font.Face
+	runStart := -1
+	flush := func(end int) {
+		if runStart < 0 || runFace == nil || runStart >= end {
+			runStart = -1
+			return
+		}
+		d.Face = runFace
+		d.DrawString(text[runStart:end])
+		runStart = -1
+	}
+	for i, r := range text {
 		face, ok := faces.faceFor(r)
 		if !ok {
+			flush(i)
 			continue
 		}
-		if prev == face {
-			dot.X += face.Kern(prevR, r)
+		if runStart < 0 {
+			if prev == face {
+				d.Dot.X += face.Kern(prevR, r)
+			}
+			runFace = face
+			runStart = i
+		} else if face != runFace {
+			flush(i)
+			if prev == face {
+				d.Dot.X += face.Kern(prevR, r)
+			}
+			runFace = face
+			runStart = i
 		}
-		d := &font.Drawer{Dst: img, Src: src, Face: face, Dot: dot}
-		d.DrawString(string(r))
-		dot = d.Dot
 		prev, prevR = face, r
 	}
+	flush(len(text))
 }

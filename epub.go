@@ -2,11 +2,11 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"errors"
 	"html"
 	"io"
 	"path"
-	"strconv"
 	"strings"
 )
 
@@ -35,7 +35,6 @@ var (
 	errEncrypted        = errors.New("encrypted")
 	errMissingContainer = errors.New("missing container")
 	errMissingOPF       = errors.New("missing opf")
-	errBadPackage       = errors.New("bad package")
 )
 
 const maxEntryBytes = 64 * 1024 * 1024
@@ -167,7 +166,7 @@ func getAttr(attrs, name string) (string, bool) {
 		if i < len(attrs) {
 			i++
 		}
-		if key == name {
+		if strings.EqualFold(key, name) {
 			return val, true
 		}
 	}
@@ -250,6 +249,7 @@ func isBlockTag(name string) bool {
 
 func htmlToText(html string) string {
 	var out strings.Builder
+	out.Grow(len(html) / 2)
 	i := 0
 	skip := ""
 	for i < len(html) {
@@ -288,14 +288,13 @@ func htmlToText(html string) string {
 // isNavDocument 判断一个 XHTML 是不是目录页。目录页不进搜索索引，
 // 否则搜「第一章」这类词会先命中目录，而不是正文。
 func isNavDocument(html string) bool {
-	lower := strings.ToLower(html)
 	i := 0
 	for {
-		pos := strings.IndexByte(lower[i:], '<')
+		pos := strings.IndexByte(html[i:], '<')
 		if pos < 0 {
 			return false
 		}
-		tag, ok := nextTag(lower, i+pos)
+		tag, ok := nextTag(html, i+pos)
 		if !ok {
 			return false
 		}
@@ -304,7 +303,7 @@ func isNavDocument(html string) bool {
 			continue
 		}
 		ln := localName(tag.name)
-		if ln != "nav" && ln != "body" && ln != "html" {
+		if !strings.EqualFold(ln, "nav") && !strings.EqualFold(ln, "body") && !strings.EqualFold(ln, "html") {
 			continue
 		}
 		if v, ok := getAttr(tag.attrs, "epub:type"); ok && hasToken(v, "toc") {
@@ -363,15 +362,31 @@ func normalizeWhitespace(raw string) string {
 	return string(out)
 }
 
+func hexVal(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
 func percentDecode(s string) string {
+	if strings.IndexByte(s, '%') < 0 {
+		return s
+	}
 	out := make([]byte, 0, len(s))
 	i := 0
 	for i < len(s) {
 		if s[i] == '%' && i+2 < len(s) {
-			hi, err1 := strconv.ParseUint(string(s[i+1]), 16, 8)
-			lo, err2 := strconv.ParseUint(string(s[i+2]), 16, 8)
-			if err1 == nil && err2 == nil {
-				out = append(out, byte(hi*16+lo))
+			hi, ok1 := hexVal(s[i+1])
+			lo, ok2 := hexVal(s[i+2])
+			if ok1 && ok2 {
+				out = append(out, hi<<4|lo)
 				i += 3
 				continue
 			}
@@ -540,7 +555,18 @@ func parseEpub(filePath string) (*epubParsed, error) {
 		return nil, errNotEpub
 	}
 	defer reader.Close()
+	return parseEpubReader(&reader.Reader)
+}
 
+func parseEpubBytes(data []byte) (*epubParsed, error) {
+	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, errNotEpub
+	}
+	return parseEpubReader(reader)
+}
+
+func parseEpubReader(reader *zip.Reader) (*epubParsed, error) {
 	entries := make(map[string]*zip.File, len(reader.File))
 	for _, f := range reader.File {
 		entries[f.Name] = f
@@ -562,10 +588,11 @@ func parseEpub(filePath string) (*epubParsed, error) {
 	if err != nil {
 		return nil, errMissingContainer
 	}
+	containerStr := string(container)
 	opfPath := ""
 	i := 0
 	for {
-		tag, ok := nextTag(string(container), i)
+		tag, ok := nextTag(containerStr, i)
 		if !ok {
 			break
 		}
@@ -663,6 +690,14 @@ func parseEpub(filePath string) (*epubParsed, error) {
 		}
 	}
 
+	manifestByID := make(map[string]*manifestItem, len(manifest))
+	for idx := range manifest {
+		item := &manifest[idx]
+		if _, exists := manifestByID[item.id]; !exists {
+			manifestByID[item.id] = item
+		}
+	}
+
 	var coverItem *manifestItem
 	for idx := range manifest {
 		if hasToken(manifest[idx].properties, "cover-image") && isImageManifestItem(manifest[idx]) {
@@ -671,11 +706,8 @@ func parseEpub(filePath string) (*epubParsed, error) {
 		}
 	}
 	if coverItem == nil && coverID != "" {
-		for idx := range manifest {
-			if manifest[idx].id == coverID && isImageManifestItem(manifest[idx]) {
-				coverItem = &manifest[idx]
-				break
-			}
+		if item, ok := manifestByID[coverID]; ok && isImageManifestItem(*item) {
+			coverItem = item
 		}
 	}
 	if coverItem == nil {
@@ -714,28 +746,18 @@ func parseEpub(filePath string) (*epubParsed, error) {
 		if !ref.linear {
 			continue
 		}
-		href := ""
-		mediaType := ""
-		properties := ""
-		for _, item := range manifest {
-			if item.id == ref.idref {
-				href = item.href
-				mediaType = item.mediaType
-				properties = item.properties
-				break
-			}
-		}
-		if href == "" {
+		item, ok := manifestByID[ref.idref]
+		if !ok || item.href == "" {
 			continue
 		}
-		if mediaType != "" && !strings.Contains(mediaType, "html") && !strings.Contains(mediaType, "xml") {
+		if item.mediaType != "" && !strings.Contains(item.mediaType, "html") && !strings.Contains(item.mediaType, "xml") {
 			continue
 		}
 		// 目录页、封面页、扉页只用于阅读，不参与搜索。
-		if skipRefs[href] || hasToken(properties, "nav") || hasToken(properties, "cover") {
+		if skipRefs[item.href] || hasToken(item.properties, "nav") || hasToken(item.properties, "cover") {
 			continue
 		}
-		entry, ok := entries[href]
+		entry, ok := entries[item.href]
 		if !ok {
 			continue
 		}
@@ -743,13 +765,14 @@ func parseEpub(filePath string) (*epubParsed, error) {
 		if err != nil {
 			continue
 		}
-		if isNavDocument(string(data)) {
+		rawHTML := string(data)
+		if isNavDocument(rawHTML) {
 			continue
 		}
 		chapters = append(chapters, epubChapter{
 			SpineIndex: int64(spineIndex),
-			Href:       href,
-			Text:       htmlToText(string(data)),
+			Href:       item.href,
+			Text:       htmlToText(rawHTML),
 		})
 	}
 

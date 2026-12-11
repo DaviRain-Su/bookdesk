@@ -54,6 +54,7 @@ func importNoteFiles(paths []string) (ImportNotesResult, error) {
 	// 因为卡片是否已经在画布上，后端看不到。
 	seen := make(map[string]bool)
 	books, _ := listBooks()
+	indexedBooks := indexLibraryBooks(books)
 	chaptersCache := make(map[string][]ChapterRangeRow)
 	for _, path := range paths {
 		notes, err := parseNotesFile(path)
@@ -63,7 +64,7 @@ func importNoteFiles(paths []string) (ImportNotesResult, error) {
 		}
 		for _, note := range notes {
 			result.Total++
-			book := matchLibraryBookIn(books, note.BookTitle, note.Author)
+			book := matchIndexedBook(indexedBooks, note.BookTitle, note.Author)
 			var bookID *string
 			if book != nil {
 				bookID = &book.ID
@@ -362,66 +363,73 @@ func normalizeTitle(text string) string {
 	return builder.String()
 }
 
-// matchLibraryBook 先按书名精确匹配，再退到唯一的包含匹配。
-func matchLibraryBook(title, author string) *Book {
-	books, err := listBooks()
-	if err != nil {
-		return nil
+type indexedLibraryBook struct {
+	book       Book
+	normTitle  string
+	normAuthor string
+}
+
+func indexLibraryBooks(books []Book) []indexedLibraryBook {
+	out := make([]indexedLibraryBook, len(books))
+	for i, book := range books {
+		author := ""
+		if book.Author != nil {
+			author = normalizeTitle(*book.Author)
+		}
+		out[i] = indexedLibraryBook{
+			book:       book,
+			normTitle:  normalizeTitle(book.Title),
+			normAuthor: author,
+		}
 	}
-	return matchLibraryBookIn(books, title, author)
+	return out
 }
 
 func matchLibraryBookIn(books []Book, title, author string) *Book {
+	return matchIndexedBook(indexLibraryBooks(books), title, author)
+}
+
+func matchIndexedBook(books []indexedLibraryBook, title, author string) *Book {
 	needle := normalizeTitle(title)
 	if needle == "" {
 		return nil
 	}
-	exact := make([]Book, 0, 2)
-	for _, book := range books {
-		if normalizeTitle(book.Title) == needle {
-			exact = append(exact, book)
+	exact := make([]indexedLibraryBook, 0, 2)
+	for _, entry := range books {
+		if entry.normTitle == needle {
+			exact = append(exact, entry)
 		}
 	}
 	if len(exact) == 1 {
-		return &exact[0]
+		found := exact[0].book
+		return &found
 	}
 	if len(exact) > 1 {
 		if authorKey := normalizeTitle(author); authorKey != "" {
-			for _, book := range exact {
-				if book.Author != nil && normalizeTitle(*book.Author) == authorKey {
-					found := book
+			for _, entry := range exact {
+				if entry.normAuthor == authorKey {
+					found := entry.book
 					return &found
 				}
 			}
 		}
-		found := exact[0]
+		found := exact[0].book
 		return &found
 	}
-	loose := make([]Book, 0, 2)
-	for _, book := range books {
-		key := normalizeTitle(book.Title)
-		if len([]rune(key)) < 2 {
+	loose := make([]indexedLibraryBook, 0, 2)
+	for _, entry := range books {
+		if len([]rune(entry.normTitle)) < 2 {
 			continue
 		}
-		if strings.Contains(needle, key) || strings.Contains(key, needle) {
-			loose = append(loose, book)
+		if strings.Contains(needle, entry.normTitle) || strings.Contains(entry.normTitle, needle) {
+			loose = append(loose, entry)
 		}
 	}
 	if len(loose) == 1 {
-		found := loose[0]
+		found := loose[0].book
 		return &found
 	}
 	return nil
-}
-
-// locateQuote 在书的章节正文里找这条划线，找到就记下章节和字节偏移。
-// 找不到位置不影响导入，卡片仍然会生成，只是没有「跳回原文」的位置。
-func locateQuote(bookID, quote string) *BookLocation {
-	chapters, err := allChapters(bookID)
-	if err != nil {
-		return nil
-	}
-	return locateQuoteIn(bookID, quote, chapters)
 }
 
 func locateQuoteIn(bookID, quote string, chapters []ChapterRangeRow) *BookLocation {

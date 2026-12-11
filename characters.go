@@ -16,13 +16,9 @@ func (Characters) Save(ctx context.Context, input SaveCharacterInput) (Character
 	if name == "" {
 		return Character{}, errNameRequired
 	}
-	createdAt := nowSeconds()
 	id := newID("char")
 	if input.ID != nil {
 		id = *input.ID
-		if existing, ok := getCharacterCreatedAt(id); ok {
-			createdAt = existing
-		}
 	}
 	c := Character{
 		ID:           id,
@@ -30,11 +26,13 @@ func (Characters) Save(ctx context.Context, input SaveCharacterInput) (Character
 		Name:         name,
 		Description:  input.Description,
 		ImageRelPath: input.ImageRelPath,
-		CreatedAt:    createdAt,
+		CreatedAt:    nowSeconds(),
 	}
-	if err := upsertCharacter(c); err != nil {
+	createdAt, err := upsertCharacter(c)
+	if err != nil {
 		return Character{}, err
 	}
+	c.CreatedAt = createdAt
 	return c, nil
 }
 

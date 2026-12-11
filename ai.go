@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -84,6 +83,22 @@ var openAICompatKeyReader = func() *string {
 	return readSecret(openAICompatKey)
 }
 
+func settingFromMap(m map[string]string, key, fallback string) string {
+	trimmed := strings.TrimSpace(m[key])
+	if trimmed == "" {
+		return fallback
+	}
+	return trimmed
+}
+
+func readSettings(keys ...string) map[string]string {
+	m, err := getSettings(keys...)
+	if err != nil {
+		return map[string]string{}
+	}
+	return m
+}
+
 func readSetting(key, fallback string) string {
 	stored, err := getSetting(key)
 	if err != nil || stored == nil {
@@ -105,16 +120,24 @@ func missingKeyReply() ChatReply {
 
 func (Ai) Status(ctx context.Context) (AiStatus, error) {
 	running := acpRunningName()
+	vals := readSettings(
+		settingModel,
+		settingBaseURL,
+		settingEngine,
+		settingAgentCommand,
+		settingOpenAIModel,
+		settingOpenAIBase,
+	)
 	status := AiStatus{
 		HasKey:        readKey() != nil,
-		Model:         readSetting(settingModel, defaultModel),
-		BaseURL:       readSetting(settingBaseURL, defaultBaseURL),
-		Engine:        readSetting(settingEngine, defaultEngine),
-		AgentCommand:  readSetting(settingAgentCommand, defaultAgentCommand),
+		Model:         settingFromMap(vals, settingModel, defaultModel),
+		BaseURL:       settingFromMap(vals, settingBaseURL, defaultBaseURL),
+		Engine:        settingFromMap(vals, settingEngine, defaultEngine),
+		AgentCommand:  settingFromMap(vals, settingAgentCommand, defaultAgentCommand),
 		AgentRunning:  running != "",
 		AgentName:     running,
-		OpenAIModel:   readSetting(settingOpenAIModel, ""),
-		OpenAIBaseURL: readSetting(settingOpenAIBase, ""),
+		OpenAIModel:   settingFromMap(vals, settingOpenAIModel, ""),
+		OpenAIBaseURL: settingFromMap(vals, settingOpenAIBase, ""),
 		HasOpenAIKey:  openAICompatKeyReader() != nil,
 	}
 	return status, nil
@@ -135,57 +158,25 @@ func (Ai) ClearKey(ctx context.Context) error {
 }
 
 func (Ai) SetConfig(ctx context.Context, model, baseURL, engine, agentCommand string) error {
-	model = strings.TrimSpace(model)
-	base := strings.TrimSpace(baseURL)
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	engine = strings.TrimSpace(engine)
-	agentCommand = strings.TrimSpace(agentCommand)
-
-	if model == "" {
-		if err := deleteSetting(settingModel); err != nil {
-			return err
-		}
-	} else if err := setSetting(settingModel, model); err != nil {
-		return err
+	if engine == defaultEngine {
+		engine = ""
 	}
-	if base == "" {
-		if err := deleteSetting(settingBaseURL); err != nil {
-			return err
-		}
-	} else if err := setSetting(settingBaseURL, strings.TrimRight(base, "/")); err != nil {
-		return err
-	}
-	if engine == "" || engine == defaultEngine {
-		if err := deleteSetting(settingEngine); err != nil {
-			return err
-		}
-	} else if err := setSetting(settingEngine, engine); err != nil {
-		return err
-	}
-	if agentCommand == "" {
-		if err := deleteSetting(settingAgentCommand); err != nil {
-			return err
-		}
-	} else if err := setSetting(settingAgentCommand, agentCommand); err != nil {
-		return err
-	}
-	return nil
+	return setOrDeleteSettings(map[string]string{
+		settingModel:        strings.TrimSpace(model),
+		settingBaseURL:      base,
+		settingEngine:       engine,
+		settingAgentCommand: strings.TrimSpace(agentCommand),
+	})
 }
 
 // SetOpenAIConfig 保存 OpenAI 兼容通道的模型和 /v1 根地址，不改 Anthropic 的配置。
 func (Ai) SetOpenAIConfig(ctx context.Context, model, baseURL string) error {
-	model = strings.TrimSpace(model)
-	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if model == "" {
-		if err := deleteSetting(settingOpenAIModel); err != nil {
-			return err
-		}
-	} else if err := setSetting(settingOpenAIModel, model); err != nil {
-		return err
-	}
-	if base == "" {
-		return deleteSetting(settingOpenAIBase)
-	}
-	return setSetting(settingOpenAIBase, base)
+	return setOrDeleteSettings(map[string]string{
+		settingOpenAIModel: strings.TrimSpace(model),
+		settingOpenAIBase:  strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+	})
 }
 
 // SetOpenAIKey 把 OpenAI 兼容通道的 Key 放进钥匙串。空字符串表示删除。
@@ -206,8 +197,9 @@ func (Ai) ClearOpenAIKey(ctx context.Context) error {
 }
 
 func agentConfig() acpConfig {
-	command := readSetting(settingAgentCommand, defaultAgentCommand)
-	cwd := readSetting(settingAgentCwd, "")
+	vals := readSettings(settingAgentCommand, settingAgentCwd)
+	command := settingFromMap(vals, settingAgentCommand, defaultAgentCommand)
+	cwd := settingFromMap(vals, settingAgentCwd, "")
 	if cwd == "" {
 		cwd = userDataDir + "/agent"
 	}
@@ -581,8 +573,6 @@ type anthropicResponse struct {
 	} `json:"error"`
 }
 
-var anthropicClient = &http.Client{Timeout: 5 * time.Minute}
-
 // anthropicHTTPError 把非 200 的响应转成给用户看的提示，流式与非流式共用。
 func anthropicHTTPError(resp *http.Response, raw []byte) ChatReply {
 	var payload anthropicResponse
@@ -618,21 +608,8 @@ func trimBuiltinContent(text string, max int) string {
 	return string(runes[len(runes)-max:])
 }
 
-func builtinSession(key string) []anthropicMessage {
-	builtinMu.Lock()
-	defer builtinMu.Unlock()
-	stored := builtinHistory[key]
-	out := make([]anthropicMessage, len(stored))
-	copy(out, stored)
-	return out
-}
-
-func builtinRemember(key, user, assistant string) {
-	builtinMu.Lock()
-	defer builtinMu.Unlock()
-	turns := append(builtinHistory[key],
-		anthropicMessage{Role: "user", Content: trimBuiltinContent(user, builtinTrimChars)},
-		anthropicMessage{Role: "assistant", Content: trimBuiltinContent(assistant, builtinTrimChars)})
+// trimBuiltinHistory 按消息条数、总字数及「user + assistant」成对规则裁剪会话历史。
+func trimBuiltinHistory(turns []anthropicMessage) []anthropicMessage {
 	if len(turns) > builtinMaxMessages {
 		turns = turns[len(turns)-builtinMaxMessages:]
 	}
@@ -655,7 +632,25 @@ func builtinRemember(key, user, assistant string) {
 	if cut < 0 {
 		cut = 0
 	}
-	builtinHistory[key] = turns[cut:]
+	return turns[cut:]
+}
+
+func builtinSession(key string) []anthropicMessage {
+	builtinMu.Lock()
+	defer builtinMu.Unlock()
+	stored := builtinHistory[key]
+	out := make([]anthropicMessage, len(stored))
+	copy(out, stored)
+	return out
+}
+
+func builtinRemember(key, user, assistant string) {
+	builtinMu.Lock()
+	defer builtinMu.Unlock()
+	turns := append(builtinHistory[key],
+		anthropicMessage{Role: "user", Content: trimBuiltinContent(user, builtinTrimChars)},
+		anthropicMessage{Role: "assistant", Content: trimBuiltinContent(assistant, builtinTrimChars)})
+	builtinHistory[key] = trimBuiltinHistory(turns)
 }
 
 func builtinForget(key string) {
@@ -681,33 +676,13 @@ func builtinRestoreFromDB(key string) {
 		}
 		turns = append(turns, anthropicMessage{Role: r.Role, Content: trimBuiltinContent(r.Text, builtinTrimChars)})
 	}
-	if len(turns) > builtinMaxMessages {
-		turns = turns[len(turns)-builtinMaxMessages:]
-	}
-	total := 0
-	cut := 0
-	for i := len(turns) - 1; i >= 0; i-- {
-		total += utf8.RuneCountInString(turns[i].Content)
-		if total > builtinMaxChars {
-			cut = i + 1
-			break
-		}
-	}
-	if cut%2 == 1 {
-		cut++
-	}
-	if cut > len(turns)-2 {
-		cut = len(turns) - 2
-	}
-	if cut < 0 {
-		cut = 0
-	}
+	trimmed := trimBuiltinHistory(turns)
 	builtinMu.Lock()
 	defer builtinMu.Unlock()
 	// 会话进行中别覆盖：回填只发生在内存为空时，调用方已保证，
 	// 这里再加一道防并发覆盖。
 	if len(builtinHistory[key]) == 0 {
-		builtinHistory[key] = turns[cut:]
+		builtinHistory[key] = trimmed
 	}
 }
 
@@ -804,7 +779,7 @@ func postMessagesStream(ctx context.Context, win *mygo.Window, turnID, baseURL, 
 	req.Header.Set("x-api-key", key)
 	req.Header.Set("anthropic-version", apiVersion)
 
-	resp, err := anthropicClient.Do(req)
+	resp, err := httpClient5m.Do(req)
 	if err != nil {
 		if reqCtx.Err() != nil {
 			return stoppedReply("")

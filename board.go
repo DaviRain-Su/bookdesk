@@ -54,10 +54,11 @@ func (Board) Rename(ctx context.Context, id, name string) (BoardSummary, error) 
 		return BoardSummary{}, errEmptyName
 	}
 	updatedAt := nowSeconds()
-	if err := renameBoard(id, trimmed, updatedAt); err != nil {
+	summary, err := renameBoard(id, trimmed, updatedAt)
+	if err != nil {
 		return BoardSummary{}, err
 	}
-	if summary, err := getBoardSummary(id); err == nil && summary != nil {
+	if summary != nil {
 		return *summary, nil
 	}
 	return BoardSummary{ID: id, Name: trimmed, UpdatedAt: updatedAt}, nil

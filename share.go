@@ -102,7 +102,7 @@ func (Share) SaveHTML(ctx context.Context, input BookExportInput) (ShareFileResu
 	if err != nil {
 		return ShareFileResult{}, err
 	}
-	doc, _ := renderBookExport(book, items, input.Items, time.Now())
+	doc := renderShareHTML(book, exportPassages(items, input.Items), time.Now())
 	name := exportBaseName(book.Title) + "-书桌摘录.html"
 	return saveExportFile(ctx, "导出公开页", name, "这是一个静态网页，可以放到你自己的网站上。未勾选的笔记不会写进去。", "HTML 网页", "html", []byte(doc))
 }
@@ -113,7 +113,7 @@ func (Share) SaveMarkdown(ctx context.Context, input BookExportInput) (ShareFile
 	if err != nil {
 		return ShareFileResult{}, err
 	}
-	_, doc := renderBookExport(book, items, input.Items, time.Now())
+	doc := renderShareMarkdown(book, exportPassages(items, input.Items), time.Now())
 	name := exportBaseName(book.Title) + "-书桌摘录.md"
 	return saveExportFile(ctx, "导出 Markdown", name, "未勾选的笔记不会写进去。", "Markdown", "md", []byte(doc))
 }

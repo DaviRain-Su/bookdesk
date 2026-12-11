@@ -151,7 +151,7 @@ func checkUpdateFromURL(ctx context.Context, apiURL, currentVersion string) (Upd
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "bookdesk/"+currentVersion)
 
-	resp, err := openAIHTTPClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return UpdateCheckResult{}, fmt.Errorf("无法连接到 GitHub Releases: %w", err)
 	}

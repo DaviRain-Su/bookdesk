@@ -51,7 +51,6 @@ var (
 	errACPWriteFailed = errors.New("write failed")
 	errACPAgent       = errors.New("agent error")
 	errACPBadResponse = errors.New("bad response")
-	errACPLineTooLong = errors.New("line too long")
 )
 
 type acpAgent struct {
@@ -877,8 +876,6 @@ func agentErrorMessage(agent *acpAgent, err error) string {
 		return "外部 Agent 返回了错误。"
 	case errACPBadResponse:
 		return "外部 Agent 返回了无法理解的响应。"
-	case errACPLineTooLong:
-		return "外部 Agent 返回了过长的消息。"
 	}
 	return "外部 Agent 出错了。"
 }
@@ -1053,9 +1050,11 @@ func acpForgetSession(sessionKey string) {
 
 	// 只删会话前缀下的匹配键，避免宽泛 LIKE 误伤其它设置项。
 	escaped := escapeLike(key)
-	_ = deleteSettingsLike(escapeLike(settingSessionPrefix) + "\x1f%\x1f" + escaped)
-	_ = deleteSetting(settingPiPrefix + "\x1f" + key)
-	_ = deleteSetting(settingCodexPrefix + "\x1f" + key)
+	_ = deleteSessionKeys(
+		escapeLike(settingSessionPrefix)+"\x1f%\x1f"+escaped,
+		settingPiPrefix+"\x1f"+key,
+		settingCodexPrefix+"\x1f"+key,
+	)
 
 	acpKillMu.Lock()
 	agent := acpCurrent

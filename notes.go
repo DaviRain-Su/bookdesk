@@ -57,13 +57,9 @@ func (Notes) SetHighlightComment(ctx context.Context, id, comment string) error 
 
 func (Notes) SaveCard(ctx context.Context, input SaveCardInput) (Card, error) {
 	now := nowSeconds()
-	createdAt := now
 	id := newID("card")
 	if input.ID != nil {
 		id = *input.ID
-		if existing, ok := getCardCreatedAt(id); ok {
-			createdAt = existing
-		}
 	}
 	card := Card{
 		ID:            id,
@@ -76,12 +72,14 @@ func (Notes) SaveCard(ctx context.Context, input SaveCardInput) (Card, error) {
 		SourceBookID:  input.SourceBookID,
 		CharacterName: input.CharacterName,
 		Origin:        input.Origin,
-		CreatedAt:     createdAt,
+		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	if err := upsertCard(card); err != nil {
+	createdAt, err := upsertCard(card)
+	if err != nil {
 		return Card{}, err
 	}
+	card.CreatedAt = createdAt
 	return card, nil
 }
 

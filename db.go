@@ -25,16 +25,19 @@ var (
 
 func openDB() error {
 	dbOnce.Do(func() {
-		database, dbErr = sqlite.Open(context.Background(), filepath.Join(userDataDir, "bookdesk.db"), sqlite.OpenOptions{})
+		database, dbErr = sqlite.Open(context.Background(), filepath.Join(userDataDir, "bookdesk.db"), sqlite.OpenOptions{
+			BusyTimeout: 5 * time.Second,
+		})
 		if dbErr != nil {
 			return
 		}
 		ctx := context.Background()
 		for _, pragma := range []string{
 			"PRAGMA journal_mode = WAL",
-			"PRAGMA busy_timeout = 5000",
 			"PRAGMA synchronous = NORMAL",
 			"PRAGMA foreign_keys = ON",
+			"PRAGMA cache_size = -16000",
+			"PRAGMA temp_store = MEMORY",
 		} {
 			_, _ = database.Execute(ctx, pragma)
 		}
@@ -135,19 +138,27 @@ func db() (*sqlite.DB, error) {
 	return database, nil
 }
 
-// ensureColumn 在旧库上补一列；列已经存在时什么也不做。
-func ensureColumn(d *sqlite.DB, table, column, alter string) error {
+// ensureColumns 在旧库上批量补齐缺失列；只查一次表结构以减少启动往返。
+func ensureColumns(d *sqlite.DB, table string, cols [][2]string) error {
 	rows, err := d.Query(context.Background(), "PRAGMA table_info("+table+")")
 	if err != nil {
 		return err
 	}
+	existing := make(map[string]bool, len(rows.Values))
 	for _, row := range rows.Values {
-		if len(row) > 1 && asString(row[1]) == column {
-			return nil
+		if len(row) > 1 {
+			existing[asString(row[1])] = true
 		}
 	}
-	_, err = d.Execute(context.Background(), alter)
-	return err
+	for _, col := range cols {
+		if existing[col[0]] {
+			continue
+		}
+		if _, err := d.Execute(context.Background(), col[1]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func migrate(d *sqlite.DB) error {
@@ -160,6 +171,7 @@ func migrate(d *sqlite.DB) error {
   language TEXT,
   cover_rel_path TEXT,
   epub_rel_path TEXT NOT NULL,
+  collection TEXT,
   imported_at INTEGER NOT NULL
 )`,
 		`CREATE TABLE IF NOT EXISTS book_text (
@@ -196,6 +208,7 @@ func migrate(d *sqlite.DB) error {
   image_rel_path TEXT,
   source_book_id TEXT,
   character_name TEXT,
+  origin TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   quote_page_label TEXT
@@ -206,6 +219,7 @@ func migrate(d *sqlite.DB) error {
   viewport_json TEXT NOT NULL DEFAULT '{}',
   nodes_json TEXT NOT NULL DEFAULT '[]',
   edges_json TEXT NOT NULL DEFAULT '[]',
+  folder TEXT,
   updated_at INTEGER NOT NULL
 )`,
 		`CREATE TABLE IF NOT EXISTS characters (
@@ -228,6 +242,8 @@ func migrate(d *sqlite.DB) error {
   character_name TEXT NOT NULL,
   role TEXT NOT NULL,
   text TEXT NOT NULL,
+  selection TEXT,
+  mode TEXT,
   created_at INTEGER NOT NULL
 )`,
 		`CREATE TABLE IF NOT EXISTS bookmarks (
@@ -240,15 +256,21 @@ func migrate(d *sqlite.DB) error {
   created_at INTEGER NOT NULL
 )`,
 		"CREATE INDEX IF NOT EXISTS idx_highlights_book ON highlights(book_id)",
+		"CREATE INDEX IF NOT EXISTS idx_highlights_book_cfi ON highlights(book_id, cfi)",
 		"CREATE INDEX IF NOT EXISTS idx_cards_source ON cards(source_book_id)",
+		"CREATE INDEX IF NOT EXISTS idx_cards_quote_book ON cards(quote_book_id)",
 		"CREATE INDEX IF NOT EXISTS idx_characters_book ON characters(book_id)",
 		"CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_key, created_at)",
+		"CREATE INDEX IF NOT EXISTS idx_chat_messages_book ON chat_messages(book_id)",
 		"CREATE INDEX IF NOT EXISTS idx_bookmarks_book ON bookmarks(book_id, created_at DESC)",
+		"CREATE INDEX IF NOT EXISTS idx_bookmarks_book_cfi ON bookmarks(book_id, cfi)",
 	}
-	for _, sql := range statements {
-		if _, err := d.Execute(ctx, sql); err != nil {
-			return err
-		}
+	schemaBatch := make([]sqlite.Statement, len(statements))
+	for i, sql := range statements {
+		schemaBatch[i] = sqlite.Statement{SQL: sql}
+	}
+	if _, err := d.Transaction(ctx, schemaBatch); err != nil {
+		return err
 	}
 
 	// 旧版本把默认画布叫「我的白板」，仅在首次升级时迁移一次，不再覆盖用户之后手动改回的名字。
@@ -259,35 +281,36 @@ func migrate(d *sqlite.DB) error {
 		_ = setSettingDB(d, "migration.renameDefaultBoard", "1")
 	}
 
-	// 书架收藏和画布文件夹是后加的列，旧库启动时补上。
-	if err := ensureColumn(d, "books", "collection", "ALTER TABLE books ADD COLUMN collection TEXT"); err != nil {
+	// 兼容旧库缺失列，按表合并检查减少 PRAGMA 往返。
+	if err := ensureColumns(d, "books", [][2]string{
+		{"collection", "ALTER TABLE books ADD COLUMN collection TEXT"},
+	}); err != nil {
 		return err
 	}
-	if err := ensureColumn(d, "whiteboards", "folder", "ALTER TABLE whiteboards ADD COLUMN folder TEXT"); err != nil {
+	if err := ensureColumns(d, "whiteboards", [][2]string{
+		{"folder", "ALTER TABLE whiteboards ADD COLUMN folder TEXT"},
+	}); err != nil {
 		return err
 	}
-	// 章节名是后加的，只补列，不改已有划线和卡片。
-	if err := ensureColumn(d, "highlights", "page_label", "ALTER TABLE highlights ADD COLUMN page_label TEXT"); err != nil {
+	if err := ensureColumns(d, "highlights", [][2]string{
+		{"page_label", "ALTER TABLE highlights ADD COLUMN page_label TEXT"},
+		{"comment", "ALTER TABLE highlights ADD COLUMN comment TEXT"},
+	}); err != nil {
 		return err
 	}
-	// 划线评论是后加的，旧库补列。
-	if err := ensureColumn(d, "highlights", "comment", "ALTER TABLE highlights ADD COLUMN comment TEXT"); err != nil {
-		return err
-	}
-	if err := ensureColumn(d, "cards", "quote_page_label", "ALTER TABLE cards ADD COLUMN quote_page_label TEXT"); err != nil {
-		return err
-	}
-	if err := ensureColumn(d, "cards", "origin", "ALTER TABLE cards ADD COLUMN origin TEXT"); err != nil {
+	if err := ensureColumns(d, "cards", [][2]string{
+		{"quote_page_label", "ALTER TABLE cards ADD COLUMN quote_page_label TEXT"},
+		{"origin", "ALTER TABLE cards ADD COLUMN origin TEXT"},
+	}); err != nil {
 		return err
 	}
 	if err := backfillAICardOrigins(d); err != nil {
 		return err
 	}
-	// 划线问答的原文与动作是后加的：人物对话这两列为 NULL。
-	if err := ensureColumn(d, "chat_messages", "selection", "ALTER TABLE chat_messages ADD COLUMN selection TEXT"); err != nil {
-		return err
-	}
-	if err := ensureColumn(d, "chat_messages", "mode", "ALTER TABLE chat_messages ADD COLUMN mode TEXT"); err != nil {
+	if err := ensureColumns(d, "chat_messages", [][2]string{
+		{"selection", "ALTER TABLE chat_messages ADD COLUMN selection TEXT"},
+		{"mode", "ALTER TABLE chat_messages ADD COLUMN mode TEXT"},
+	}); err != nil {
 		return err
 	}
 
@@ -618,7 +641,8 @@ func flushWideTokens(out *strings.Builder, wide *[]rune) {
 // searchTextFor 把正文变成 FTS5 检索文本：英文按词、CJK 按单字 + 相邻二元组。
 func searchTextFor(text string) string {
 	var out strings.Builder
-	var wide []rune
+	out.Grow(len(text) * 4)
+	wide := make([]rune, 0, 64)
 	var word strings.Builder
 	for _, r := range text {
 		switch {
@@ -752,7 +776,7 @@ func insertHighlight(h Highlight) error {
 const highlightSelectCols = "id, book_id, cfi, spine_index, href, char_offset, text, color, created_at, page_label, comment"
 
 func scanHighlight(row []any) Highlight {
-	return Highlight{
+	h := Highlight{
 		ID:     asString(row[0]),
 		BookID: asString(row[1]),
 		Location: BookLocation{
@@ -766,9 +790,6 @@ func scanHighlight(row []any) Highlight {
 		Color:     asString(row[7]),
 		CreatedAt: asInt(row[8]),
 	}
-}
-
-func finishHighlight(h Highlight, row []any) Highlight {
 	if len(row) > 9 {
 		h.Location.PageLabel = asOptString(row[9])
 	}
@@ -799,7 +820,7 @@ func listHighlights(bookID *string) ([]Highlight, error) {
 	}
 	out := make([]Highlight, 0, len(rows.Values))
 	for _, row := range rows.Values {
-		out = append(out, finishHighlight(scanHighlight(row), row))
+		out = append(out, scanHighlight(row))
 	}
 	return out, nil
 }
@@ -817,7 +838,7 @@ func findHighlightByCFI(bookID, cfi string) (*Highlight, error) {
 	if len(rows.Values) == 0 {
 		return nil, nil
 	}
-	h := finishHighlight(scanHighlight(rows.Values[0]), rows.Values[0])
+	h := scanHighlight(rows.Values[0])
 	return &h, nil
 }
 
@@ -845,90 +866,77 @@ const settingAIOriginUndo = "migration.aiCardOriginUndo"
 // 78fe58a 曾按标题把读者笔记标成 ai。那个清除只跑一次，而且只处理画布上
 // 明确不是 ai 节点的笔记，不会因为卡片暂时不在画布上就清掉真正的 AI 卡。
 func backfillAICardOrigins(d *sqlite.DB) error {
-	rows, err := d.Query(context.Background(), "SELECT nodes_json FROM whiteboards")
-	if err != nil {
-		return err
-	}
-	seen := map[string]struct{}{}
-	readerNotes := map[string]struct{}{}
-	for _, row := range rows.Values {
-		raw := asString(row[0])
-		for _, id := range aiCardIDsInNodes(raw) {
-			seen[id] = struct{}{}
-		}
-		for _, id := range readerNoteCardIDs(raw) {
-			readerNotes[id] = struct{}{}
-		}
-	}
-	for id := range seen {
-		if _, err := d.Execute(context.Background(), `UPDATE cards SET origin = 'ai' WHERE id = ? AND (origin IS NULL OR origin = '')`, id); err != nil {
-			return err
-		}
-	}
+	ctx := context.Background()
 	done, err := getSettingDB(d, settingAIOriginUndo)
 	if err != nil {
 		return err
 	}
-	if done != nil && strings.TrimSpace(*done) == "1" {
-		return nil
+	needUndo := done == nil || strings.TrimSpace(*done) != "1"
+
+	rows, err := d.Query(ctx, "SELECT nodes_json FROM whiteboards")
+	if err != nil {
+		return err
 	}
-	for id := range readerNotes {
-		if _, ok := seen[id]; ok {
+	seen := map[string]struct{}{}
+	var readerNotes map[string]struct{}
+	if needUndo {
+		readerNotes = map[string]struct{}{}
+	}
+	for _, row := range rows.Values {
+		raw := strings.TrimSpace(asString(row[0]))
+		if raw == "" {
 			continue
 		}
-		if _, err := d.Execute(context.Background(), `UPDATE cards SET origin = NULL WHERE id = ? AND origin = 'ai' AND title IN ('AI 解释', '问 AI', 'AI 翻译') AND body LIKE '%问：%' AND body LIKE '%答：%'`, id); err != nil {
-			return err
+		var nodes []struct {
+			Data struct {
+				CardID string `json:"cardId"`
+				Kind   string `json:"kind"`
+			} `json:"data"`
 		}
-	}
-	return setSettingDB(d, settingAIOriginUndo, "1")
-}
-
-func readerNoteCardIDs(raw string) []string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil
-	}
-	var nodes []struct {
-		Data struct {
-			CardID string `json:"cardId"`
-			Kind   string `json:"kind"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal([]byte(raw), &nodes); err != nil {
-		return nil
-	}
-	var ids []string
-	for _, node := range nodes {
-		id := strings.TrimSpace(node.Data.CardID)
-		if id == "" || node.Data.Kind == "ai" {
+		if err := json.Unmarshal([]byte(raw), &nodes); err != nil {
 			continue
 		}
-		ids = append(ids, id)
-	}
-	return ids
-}
-
-func aiCardIDsInNodes(raw string) []string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil
-	}
-	var nodes []struct {
-		Data struct {
-			CardID string `json:"cardId"`
-			Kind   string `json:"kind"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal([]byte(raw), &nodes); err != nil {
-		return nil
-	}
-	var ids []string
-	for _, node := range nodes {
-		if node.Data.Kind == "ai" && strings.TrimSpace(node.Data.CardID) != "" {
-			ids = append(ids, node.Data.CardID)
+		for _, node := range nodes {
+			trimmedID := strings.TrimSpace(node.Data.CardID)
+			if trimmedID == "" {
+				continue
+			}
+			if node.Data.Kind == "ai" {
+				seen[node.Data.CardID] = struct{}{}
+			} else if needUndo {
+				readerNotes[trimmedID] = struct{}{}
+			}
 		}
 	}
-	return ids
+
+	var stmts []sqlite.Statement
+	for id := range seen {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `UPDATE cards SET origin = 'ai' WHERE id = ? AND (origin IS NULL OR origin = '')`,
+			Args: []any{id},
+		})
+	}
+	if needUndo {
+		for id := range readerNotes {
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			stmts = append(stmts, sqlite.Statement{
+				SQL:  `UPDATE cards SET origin = NULL WHERE id = ? AND origin = 'ai' AND title IN ('AI 解释', '问 AI', 'AI 翻译') AND body LIKE '%问：%' AND body LIKE '%答：%'`,
+				Args: []any{id},
+			})
+		}
+		stmts = append(stmts, sqlite.Statement{
+			SQL: `INSERT INTO settings (key, value) VALUES (?, ?)
+ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+			Args: []any{settingAIOriginUndo, "1"},
+		})
+	}
+	if len(stmts) == 0 {
+		return nil
+	}
+	_, err = d.Transaction(ctx, stmts)
+	return err
 }
 
 // setHighlightComment 更新一条划线的评论；空串视为删除评论。
@@ -947,10 +955,10 @@ func setHighlightComment(id, comment string) error {
 
 // ---------- cards ----------
 
-func upsertCard(card Card) error {
+func upsertCard(card Card) (int64, error) {
 	d, err := db()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var quoteBookID, quoteCFI, quoteHref, quotePage any
 	var quoteSpineIndex, quoteCharOffset any
@@ -962,25 +970,25 @@ func upsertCard(card Card) error {
 		quoteCharOffset = optIntArg(loc.CharOffset)
 		quotePage = optStringArg(loc.PageLabel)
 	}
-	_, err = d.Execute(context.Background(),
+	rows, err := d.Query(context.Background(),
 		`INSERT INTO cards (id, type, title, body, quote, quote_book_id, quote_cfi, quote_spine_index, quote_href, quote_char_offset, quote_page_label, image_rel_path, source_book_id, character_name, origin, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET type = excluded.type, title = excluded.title, body = excluded.body, quote = excluded.quote, quote_book_id = excluded.quote_book_id, quote_cfi = excluded.quote_cfi, quote_spine_index = excluded.quote_spine_index, quote_href = excluded.quote_href, quote_char_offset = excluded.quote_char_offset, quote_page_label = excluded.quote_page_label, image_rel_path = excluded.image_rel_path, source_book_id = excluded.source_book_id, character_name = excluded.character_name, origin = excluded.origin, updated_at = excluded.updated_at`,
+ON CONFLICT(id) DO UPDATE SET type = excluded.type, title = excluded.title, body = excluded.body, quote = excluded.quote, quote_book_id = excluded.quote_book_id, quote_cfi = excluded.quote_cfi, quote_spine_index = excluded.quote_spine_index, quote_href = excluded.quote_href, quote_char_offset = excluded.quote_char_offset, quote_page_label = excluded.quote_page_label, image_rel_path = excluded.image_rel_path, source_book_id = excluded.source_book_id, character_name = excluded.character_name, origin = excluded.origin, updated_at = excluded.updated_at
+RETURNING created_at`,
 		card.ID, card.Type, optStringArg(card.Title), optStringArg(card.Body), optStringArg(card.Quote), quoteBookID, quoteCFI, quoteSpineIndex, quoteHref, quoteCharOffset, quotePage,
 		optStringArg(card.ImageRelPath), optStringArg(card.SourceBookID), optStringArg(card.CharacterName), optStringArg(card.Origin), card.CreatedAt, card.UpdatedAt)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	if len(rows.Values) == 0 {
+		return card.CreatedAt, nil
+	}
+	return asInt(rows.Values[0][0]), nil
 }
 
-func listCards() ([]Card, error) {
-	d, err := db()
-	if err != nil {
-		return nil, err
-	}
-	rows, err := d.Query(context.Background(),
-		"SELECT id, type, title, body, quote, quote_book_id, quote_cfi, quote_spine_index, quote_href, quote_char_offset, image_rel_path, source_book_id, character_name, created_at, updated_at, quote_page_label, origin FROM cards ORDER BY created_at ASC")
-	if err != nil {
-		return nil, err
-	}
+const cardSelectCols = "id, type, title, body, quote, quote_book_id, quote_cfi, quote_spine_index, quote_href, quote_char_offset, image_rel_path, source_book_id, character_name, created_at, updated_at, quote_page_label, origin"
+
+func scanCards(rows sqlite.Rows) []Card {
 	out := make([]Card, 0, len(rows.Values))
 	for _, row := range rows.Values {
 		var loc *BookLocation
@@ -1009,7 +1017,34 @@ func listCards() ([]Card, error) {
 			UpdatedAt:     asInt(row[14]),
 		})
 	}
-	return out, nil
+	return out
+}
+
+func listCards() ([]Card, error) {
+	d, err := db()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.Query(context.Background(),
+		"SELECT "+cardSelectCols+" FROM cards ORDER BY created_at ASC")
+	if err != nil {
+		return nil, err
+	}
+	return scanCards(rows), nil
+}
+
+func listCardsForBook(bookID string) ([]Card, error) {
+	d, err := db()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.Query(context.Background(),
+		"SELECT "+cardSelectCols+" FROM cards WHERE source_book_id = ? OR quote_book_id = ? ORDER BY created_at ASC",
+		bookID, bookID)
+	if err != nil {
+		return nil, err
+	}
+	return scanCards(rows), nil
 }
 
 func deleteCard(id string) error {
@@ -1021,31 +1056,26 @@ func deleteCard(id string) error {
 	return err
 }
 
-func getCardCreatedAt(id string) (int64, bool) {
-	d, err := db()
-	if err != nil {
-		return 0, false
-	}
-	rows, err := d.Query(context.Background(), "SELECT created_at FROM cards WHERE id = ?", id)
-	if err != nil || len(rows.Values) == 0 {
-		return 0, false
-	}
-	return asInt(rows.Values[0][0]), true
-}
-
 // ---------- characters ----------
 
-func upsertCharacter(c Character) error {
+func upsertCharacter(c Character) (int64, error) {
 	d, err := db()
 	if err != nil {
-		return err
+		return 0, err
 	}
-	_, err = d.Execute(context.Background(),
+	rows, err := d.Query(context.Background(),
 		`INSERT INTO characters (id, book_id, name, description, image_rel_path, created_at)
 VALUES (?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET book_id = excluded.book_id, name = excluded.name, description = excluded.description, image_rel_path = excluded.image_rel_path`,
+ON CONFLICT(id) DO UPDATE SET book_id = excluded.book_id, name = excluded.name, description = excluded.description, image_rel_path = excluded.image_rel_path
+RETURNING created_at`,
 		c.ID, c.BookID, c.Name, optStringArg(c.Description), optStringArg(c.ImageRelPath), c.CreatedAt)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	if len(rows.Values) == 0 {
+		return c.CreatedAt, nil
+	}
+	return asInt(rows.Values[0][0]), nil
 }
 
 func listCharacters(bookID *string) ([]Character, error) {
@@ -1085,18 +1115,6 @@ func deleteCharacter(id string) error {
 	}
 	_, err = d.Execute(context.Background(), "DELETE FROM characters WHERE id = ?", id)
 	return err
-}
-
-func getCharacterCreatedAt(id string) (int64, bool) {
-	d, err := db()
-	if err != nil {
-		return 0, false
-	}
-	rows, err := d.Query(context.Background(), "SELECT created_at FROM characters WHERE id = ?", id)
-	if err != nil || len(rows.Values) == 0 {
-		return 0, false
-	}
-	return asInt(rows.Values[0][0]), true
 }
 
 // ---------- chat ----------
@@ -1152,16 +1170,36 @@ func deleteChatSession(sessionKey string) error {
 }
 
 func chatSessionSummary(sessionKey string) (*ChatSessionRow, error) {
-	all, err := chatSessionSummaries()
+	d, err := db()
 	if err != nil {
 		return nil, err
 	}
-	for i := range all {
-		if all[i].SessionKey == sessionKey {
-			return &all[i], nil
-		}
+	rows, err := d.Query(context.Background(), `
+SELECT session_key, book_id, book_title, character_name, text, created_at,
+       (SELECT COUNT(*) FROM chat_messages WHERE session_key = ?) AS n,
+       selection, mode
+FROM chat_messages
+WHERE session_key = ?
+ORDER BY created_at DESC, id DESC
+LIMIT 1`, sessionKey, sessionKey)
+	if err != nil {
+		return nil, err
 	}
-	return nil, nil
+	if len(rows.Values) == 0 {
+		return nil, nil
+	}
+	row := rows.Values[0]
+	return &ChatSessionRow{
+		SessionKey:    asString(row[0]),
+		BookID:        asString(row[1]),
+		BookTitle:     asString(row[2]),
+		CharacterName: asString(row[3]),
+		LastText:      asString(row[4]),
+		LastAt:        asInt(row[5]),
+		MessageCount:  asInt(row[6]),
+		Selection:     asOptString(row[7]),
+		Mode:          asOptString(row[8]),
+	}, nil
 }
 
 // chatSessionSummaries 返回每段会话的最新一条和消息数。会话数是有限量级
@@ -1245,6 +1283,84 @@ func deleteSetting(key string) error {
 		return err
 	}
 	_, err = d.Execute(context.Background(), "DELETE FROM settings WHERE key = ?", key)
+	return err
+}
+
+func getSettings(keys ...string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	d, err := db()
+	if err != nil {
+		return nil, err
+	}
+	var placeholders strings.Builder
+	args := make([]any, len(keys))
+	for i, k := range keys {
+		if i > 0 {
+			placeholders.WriteByte(',')
+		}
+		placeholders.WriteByte('?')
+		args[i] = k
+	}
+	rows, err := d.Query(context.Background(),
+		"SELECT key, value FROM settings WHERE key IN ("+placeholders.String()+")",
+		args...)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows.Values {
+		out[asString(row[0])] = asString(row[1])
+	}
+	return out, nil
+}
+
+// setOrDeleteSettings 在单事务里批量保存或删除设置（空串表示删除）。
+func setOrDeleteSettings(updates map[string]string) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	d, err := db()
+	if err != nil {
+		return err
+	}
+	stmts := make([]sqlite.Statement, 0, len(updates))
+	for k, v := range updates {
+		if v == "" {
+			stmts = append(stmts, sqlite.Statement{
+				SQL:  "DELETE FROM settings WHERE key = ?",
+				Args: []any{k},
+			})
+		} else {
+			stmts = append(stmts, sqlite.Statement{
+				SQL: `INSERT INTO settings (key, value) VALUES (?, ?)
+ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+				Args: []any{k, v},
+			})
+		}
+	}
+	_, err = d.Transaction(context.Background(), stmts)
+	return err
+}
+
+func deleteSessionKeys(likePattern string, exactKeys ...string) error {
+	d, err := db()
+	if err != nil {
+		return err
+	}
+	stmts := make([]sqlite.Statement, 0, 1+len(exactKeys))
+	stmts = append(stmts, sqlite.Statement{
+		SQL:  `DELETE FROM settings WHERE key LIKE ? ESCAPE '\'`,
+		Args: []any{likePattern},
+	})
+	for _, k := range exactKeys {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  "DELETE FROM settings WHERE key = ?",
+			Args: []any{k},
+		})
+	}
+	_, err = d.Transaction(context.Background(), stmts)
 	return err
 }
 
@@ -1401,22 +1517,14 @@ func deleteBoard(id string) error {
 	return err
 }
 
-func renameBoard(id, name string, updatedAt int64) error {
-	d, err := db()
-	if err != nil {
-		return err
-	}
-	_, err = d.Execute(context.Background(), "UPDATE whiteboards SET name = ?, updated_at = ? WHERE id = ?", name, updatedAt, id)
-	return err
-}
-
-func getBoardSummary(id string) (*BoardSummary, error) {
+func renameBoard(id, name string, updatedAt int64) (*BoardSummary, error) {
 	d, err := db()
 	if err != nil {
 		return nil, err
 	}
 	rows, err := d.Query(context.Background(),
-		"SELECT id, name, folder, updated_at FROM whiteboards WHERE id = ?", id)
+		"UPDATE whiteboards SET name = ?, updated_at = ? WHERE id = ? RETURNING id, name, folder, updated_at",
+		name, updatedAt, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1441,43 +1549,17 @@ type ChapterSearchRow struct {
 	Text       string
 }
 
-func chaptersFromRefs(refs [][2]any) ([]ChapterSearchRow, error) {
-	d, err := db()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]ChapterSearchRow, 0, len(refs))
-	type chapterRef struct {
-		book  string
-		spine int64
-	}
-	seen := make(map[chapterRef]bool, len(refs))
-	for _, ref := range refs {
-		bookID := asString(ref[0])
-		spineIndex := asInt(ref[1])
-		// 索引万一有重复记录，同一章只取一次，免得结果里出现重复条目。
-		key := chapterRef{book: bookID, spine: spineIndex}
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		rows, err := d.Query(context.Background(),
-			"SELECT href, text FROM book_text WHERE book_id = ? AND spine_index = ?", bookID, spineIndex)
-		if err != nil {
-			continue
-		}
-		if len(rows.Values) == 0 {
-			continue
-		}
-		row := rows.Values[0]
+func scanChapterSearchRows(rows sqlite.Rows) []ChapterSearchRow {
+	out := make([]ChapterSearchRow, 0, len(rows.Values))
+	for _, row := range rows.Values {
 		out = append(out, ChapterSearchRow{
-			BookID:     bookID,
-			SpineIndex: spineIndex,
-			Href:       asOptString(row[0]),
-			Text:       asString(row[1]),
+			BookID:     asString(row[0]),
+			SpineIndex: asInt(row[1]),
+			Href:       asOptString(row[2]),
+			Text:       asString(row[3]),
 		})
 	}
-	return out, nil
+	return out
 }
 
 func searchChaptersFTS(ftsQuery string, bookID *string) ([]ChapterSearchRow, error) {
@@ -1487,20 +1569,34 @@ func searchChaptersFTS(ftsQuery string, bookID *string) ([]ChapterSearchRow, err
 	}
 	var rows sqlite.Rows
 	if bookID != nil {
-		rows, err = d.Query(context.Background(),
-			"SELECT book_id, spine_index FROM book_text_fts WHERE book_text_fts MATCH ? AND book_id = ? ORDER BY book_id, spine_index LIMIT 200", ftsQuery, *bookID)
+		rows, err = d.Query(context.Background(), `
+SELECT bt.book_id, bt.spine_index, bt.href, bt.text
+FROM (
+  SELECT DISTINCT book_id, spine_index
+  FROM book_text_fts
+  WHERE book_text_fts MATCH ? AND book_id = ?
+  ORDER BY book_id, spine_index
+  LIMIT 200
+) f
+JOIN book_text bt ON bt.book_id = f.book_id AND bt.spine_index = f.spine_index
+ORDER BY bt.book_id, bt.spine_index`, ftsQuery, *bookID)
 	} else {
-		rows, err = d.Query(context.Background(),
-			"SELECT book_id, spine_index FROM book_text_fts WHERE book_text_fts MATCH ? ORDER BY book_id, spine_index LIMIT 200", ftsQuery)
+		rows, err = d.Query(context.Background(), `
+SELECT bt.book_id, bt.spine_index, bt.href, bt.text
+FROM (
+  SELECT DISTINCT book_id, spine_index
+  FROM book_text_fts
+  WHERE book_text_fts MATCH ?
+  ORDER BY book_id, spine_index
+  LIMIT 200
+) f
+JOIN book_text bt ON bt.book_id = f.book_id AND bt.spine_index = f.spine_index
+ORDER BY bt.book_id, bt.spine_index`, ftsQuery)
 	}
 	if err != nil {
 		return nil, err
 	}
-	refs := make([][2]any, 0, len(rows.Values))
-	for _, row := range rows.Values {
-		refs = append(refs, [2]any{row[0], row[1]})
-	}
-	return chaptersFromRefs(refs)
+	return scanChapterSearchRows(rows), nil
 }
 
 func searchChaptersInstr(q string, bookID *string) ([]ChapterSearchRow, error) {
@@ -1511,19 +1607,15 @@ func searchChaptersInstr(q string, bookID *string) ([]ChapterSearchRow, error) {
 	var rows sqlite.Rows
 	if bookID != nil {
 		rows, err = d.Query(context.Background(),
-			"SELECT book_id, spine_index FROM book_text WHERE instr(lower(text), lower(?)) > 0 AND book_id = ? ORDER BY book_id, spine_index LIMIT 200", q, *bookID)
+			"SELECT book_id, spine_index, href, text FROM book_text WHERE instr(lower(text), lower(?)) > 0 AND book_id = ? ORDER BY book_id, spine_index LIMIT 200", q, *bookID)
 	} else {
 		rows, err = d.Query(context.Background(),
-			"SELECT book_id, spine_index FROM book_text WHERE instr(lower(text), lower(?)) > 0 ORDER BY book_id, spine_index LIMIT 200", q)
+			"SELECT book_id, spine_index, href, text FROM book_text WHERE instr(lower(text), lower(?)) > 0 ORDER BY book_id, spine_index LIMIT 200", q)
 	}
 	if err != nil {
 		return nil, err
 	}
-	refs := make([][2]any, 0, len(rows.Values))
-	for _, row := range rows.Values {
-		refs = append(refs, [2]any{row[0], row[1]})
-	}
-	return chaptersFromRefs(refs)
+	return scanChapterSearchRows(rows), nil
 }
 
 func searchChapters(q string, bookID *string) ([]ChapterSearchRow, error) {
@@ -1634,8 +1726,9 @@ func listAllBookProgress() ([]BookProgress, error) {
 	}
 	rows, err := d.Query(
 		context.Background(),
-		"SELECT key, value FROM settings WHERE key LIKE ?",
-		readingProgressKey+"%",
+		"SELECT key, value FROM settings WHERE key >= ? AND key < ?",
+		readingProgressKey,
+		"reading.progress/",
 	)
 	if err != nil {
 		return nil, err

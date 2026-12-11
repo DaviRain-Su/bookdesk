@@ -23,10 +23,6 @@ func deref(p *string) string {
 	return strings.TrimSpace(*p)
 }
 
-func normalizeShareText(s string) string {
-	return strings.Join(strings.Fields(s), " ")
-}
-
 func isAICard(card Card) bool {
 	return deref(card.Origin) == "ai"
 }
@@ -58,7 +54,7 @@ func collectShareItems(book Book, highlights []Highlight, cards []Card) []BookSh
 		if quote == "" {
 			continue
 		}
-		key := normalizeShareText(quote)
+		key := normalizeSpace(quote)
 		note := deref(card.Body)
 		if note != "" {
 			notesByQuote[key] = appendDistinct(notesByQuote[key], note)
@@ -76,7 +72,7 @@ func collectShareItems(book Book, highlights []Highlight, cards []Card) []BookSh
 		if quote == "" {
 			continue
 		}
-		key := normalizeShareText(quote)
+		key := normalizeSpace(quote)
 		matched[key] = true
 		items = append(items, BookShareItem{
 			ID:        "hl:" + h.ID,
@@ -90,7 +86,7 @@ func collectShareItems(book Book, highlights []Highlight, cards []Card) []BookSh
 	seenLoose := map[string]bool{}
 	for _, card := range loose {
 		quote := deref(card.Quote)
-		key := normalizeShareText(quote)
+		key := normalizeSpace(quote)
 		if matched[key] || seenLoose[key] {
 			continue
 		}
@@ -121,9 +117,10 @@ func appendDistinct(list []string, note string) []string {
 }
 
 func fallbackColor(color string) string {
-	switch strings.ToLower(strings.TrimSpace(color)) {
+	c := strings.ToLower(strings.TrimSpace(color))
+	switch c {
 	case "green", "blue", "pink", "purple", "yellow":
-		return strings.ToLower(strings.TrimSpace(color))
+		return c
 	default:
 		return "yellow"
 	}
@@ -373,39 +370,28 @@ func markdownSafeLine(line string) string {
 // 反斜杠在渲染后消失，读起来仍是原来的地址，但不会变成可点击的外链。
 func breakAutolinks(s string) string {
 	s = strings.ReplaceAll(s, "://", `:\/\/`)
-	s = breakMailto(s)
-	var b strings.Builder
-	lower := strings.ToLower(s)
-	i := 0
-	for i < len(s) {
-		j := strings.Index(lower[i:], "www.")
-		if j < 0 {
-			b.WriteString(s[i:])
-			break
-		}
-		j += i
-		b.WriteString(s[i : j+3])
-		b.WriteString(`\.`)
-		i = j + 4
-	}
-	return b.String()
+	s = escapeSchemeSeparator(s, "mailto:", `\:`)
+	return escapeSchemeSeparator(s, "www.", `\.`)
 }
 
-func breakMailto(s string) string {
-	var b strings.Builder
+func escapeSchemeSeparator(s, prefix, escapedSep string) string {
 	lower := strings.ToLower(s)
-	i := 0
-	for i < len(s) {
-		j := strings.Index(lower[i:], "mailto:")
-		if j < 0 {
-			b.WriteString(s[i:])
-			break
-		}
-		j += i
-		b.WriteString(s[i : j+6])
-		b.WriteString(`\:`)
-		i = j + 7
+	first := strings.Index(lower, prefix)
+	if first < 0 {
+		return s
 	}
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	i := 0
+	keep := len(prefix) - 1
+	for j := first; j >= 0; {
+		j += i
+		b.WriteString(s[i : j+keep])
+		b.WriteString(escapedSep)
+		i = j + len(prefix)
+		j = strings.Index(lower[i:], prefix)
+	}
+	b.WriteString(s[i:])
 	return b.String()
 }
 
@@ -610,7 +596,7 @@ func loadBookShare(bookID string) (Book, []BookShareItem, error) {
 	if err != nil {
 		return Book{}, nil, err
 	}
-	cards, err := listCards()
+	cards, err := listCardsForBook(bookID)
 	if err != nil {
 		return Book{}, nil, err
 	}

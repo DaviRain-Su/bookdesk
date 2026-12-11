@@ -24,6 +24,9 @@ func runSearch(qRaw string, bookID *string) ([]SearchHit, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(chapters) == 0 {
+		return []SearchHit{}, nil
+	}
 	books, err := listBooks()
 	if err != nil {
 		return nil, err
@@ -46,10 +49,18 @@ func runSearch(qRaw string, bookID *string) ([]SearchHit, error) {
 		title := titles[ch.BookID]
 		pos := 0
 		chapterHits := 0
+		var pageLabel *string
+		labelComputed := false
 		for chapterHits < maxHitsPerChapter && count+chapterHits < maxHitsPerBook && len(hits) < maxHits {
 			relStart, relEnd, ok := indexRangeIgnoreCase(ch.Text[pos:], q)
 			if !ok {
 				break
+			}
+			if !labelComputed {
+				labelComputed = true
+				if label := chapterLabel(ch.Text); label != "" {
+					pageLabel = &label
+				}
 			}
 			matchStart := pos + relStart
 			matchEnd := pos + relEnd
@@ -75,10 +86,6 @@ func runSearch(qRaw string, bookID *string) ([]SearchHit, error) {
 			hlStart := utf16Len(snippet, len(prefix)+(matchStart-start))
 			hlEnd := utf16Len(snippet, len(prefix)+(matchEnd-start))
 			charOffset := int64(matchStart)
-			var pageLabel *string
-			if label := chapterLabel(ch.Text); label != "" {
-				pageLabel = &label
-			}
 			hits = append(hits, SearchHit{
 				BookID: ch.BookID,
 				Title:  title,
@@ -103,7 +110,15 @@ func runSearch(qRaw string, bookID *string) ([]SearchHit, error) {
 // chapterLabel 取章节正文的第一行当分区标题。多数 EPUB 的第一行
 // 就是 h1/h2 的章节名；取不到就返回空，前端退回「第 N 节」。
 func chapterLabel(text string) string {
-	for _, line := range strings.Split(text, "\n") {
+	for rest := text; rest != ""; {
+		var line string
+		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+			line = rest[:nl]
+			rest = rest[nl+1:]
+		} else {
+			line = rest
+			rest = ""
+		}
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue

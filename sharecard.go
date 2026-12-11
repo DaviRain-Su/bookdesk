@@ -136,19 +136,31 @@ func layoutShareCardContent(in ShareCardInput, lim shareLayoutLimits, quoteMeasu
 
 // sanitizeShareText 去掉零宽字符和控制字符。缺字由绘制时丢弃，不画成方框。
 func sanitizeShareText(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
+	for i, r := range s {
 		if r == '\n' || r == '\t' {
-			b.WriteRune(r)
 			continue
 		}
 		if r < 32 || r == 0x7f || unicode.Is(unicode.Cf, r) {
-			continue
+			var b strings.Builder
+			b.Grow(len(s))
+			b.WriteString(s[:i])
+			for j, rr := range s[i:] {
+				if j == 0 {
+					continue
+				}
+				if rr == '\n' || rr == '\t' {
+					b.WriteRune(rr)
+					continue
+				}
+				if rr < 32 || rr == 0x7f || unicode.Is(unicode.Cf, rr) {
+					continue
+				}
+				b.WriteRune(rr)
+			}
+			return b.String()
 		}
-		b.WriteRune(r)
 	}
-	return b.String()
+	return s
 }
 
 func wrapText(text string, maxWidth float64, measure textMeasure, maxLines int) ([]string, bool) {
@@ -387,25 +399,26 @@ func layoutVerticalTextMeasured(text string, maxCols, maxRunes int, cellH float6
 			continue
 		}
 		n := latinRunLength(runes[i:])
-		if n == 0 {
+		isLatin := n > 0
+		if !isLatin {
 			n = 1
 		}
-		token := string(runes[i : i+n])
 		cells := 1
-		if latinRunLength([]rune(token)) > 0 {
-			cells = latinCellCount(token, cellH, measure)
-		}
 		advance := n
-		if cells > maxRunes {
-			token = splitLatinToFit(token, maxRunes, cellH, measure)
+		if isLatin {
+			token := string(runes[i : i+n])
 			cells = latinCellCount(token, cellH, measure)
-			if cells < 1 {
-				cells = 1
-			}
 			if cells > maxRunes {
-				cells = maxRunes
+				token = splitLatinToFit(token, maxRunes, cellH, measure)
+				cells = latinCellCount(token, cellH, measure)
+				if cells < 1 {
+					cells = 1
+				}
+				if cells > maxRunes {
+					cells = maxRunes
+				}
+				advance = utf8.RuneCountInString(token)
 			}
-			advance = utf8.RuneCountInString(token)
 		}
 		if used > 0 && used+cells > maxRunes {
 			if !push() {
@@ -417,7 +430,7 @@ func layoutVerticalTextMeasured(text string, maxCols, maxRunes int, cellH float6
 			truncated = true
 			break
 		}
-		col = append(col, []rune(token)...)
+		col = append(col, runes[i:i+advance]...)
 		used += cells
 		i += advance
 	}

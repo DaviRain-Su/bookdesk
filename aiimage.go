@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 )
@@ -39,24 +38,15 @@ var (
 // Images 是服务类型。
 type Images struct{}
 
-func readOpenAIKey() *string {
-	raw, err := mygo.Secrets.Get(keyOpenAI)
-	if err != nil {
-		return nil
-	}
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
-		return nil
-	}
-	return &trimmed
+// 生成图片时才读钥匙串；测试里可以换成桩。
+var openAIKeyReader = func() *string {
+	return readSecret(keyOpenAI)
 }
 
-// 生成图片时才读钥匙串；测试里可以换成桩。
-var openAIKeyReader = readOpenAIKey
-
 func imageConfig() (model, baseURL string) {
-	model = readSetting(settingImageModel, defaultImageModel)
-	baseURL = readSetting(settingImageBaseURL, defaultImageBaseURL)
+	vals := readSettings(settingImageModel, settingImageBaseURL)
+	model = settingFromMap(vals, settingImageModel, defaultImageModel)
+	baseURL = settingFromMap(vals, settingImageBaseURL, defaultImageBaseURL)
 	return model, strings.TrimRight(baseURL, "/")
 }
 
@@ -82,19 +72,10 @@ func (Images) ClearKey(ctx context.Context) error {
 }
 
 func (Images) SetConfig(ctx context.Context, model, baseURL string) error {
-	model = strings.TrimSpace(model)
-	baseURL = strings.TrimSpace(baseURL)
-	if model == "" {
-		if err := deleteSetting(settingImageModel); err != nil {
-			return err
-		}
-	} else if err := setSetting(settingImageModel, model); err != nil {
-		return err
-	}
-	if baseURL == "" {
-		return deleteSetting(settingImageBaseURL)
-	}
-	return setSetting(settingImageBaseURL, strings.TrimRight(baseURL, "/"))
+	return setOrDeleteSettings(map[string]string{
+		settingImageModel:   strings.TrimSpace(model),
+		settingImageBaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+	})
 }
 
 // TestConnection 用 GET /models 验证 Key；不花钱，也能查到 401 / 组织验证之类的问题。
@@ -109,7 +90,7 @@ func (Images) TestConnection(ctx context.Context) (ImageTest, error) {
 		return ImageTest{OK: false, Message: "准备请求失败。"}, nil
 	}
 	req.Header.Set("Authorization", "Bearer "+*key)
-	resp, err := openAIClient.Do(req)
+	resp, err := httpClient5m.Do(req)
 	if err != nil {
 		return ImageTest{OK: false, Message: "连不上 OpenAI，请检查网络或设置里的 API 地址。"}, nil
 	}
@@ -142,8 +123,6 @@ type openaiImageResponse struct {
 		Code    string `json:"code"`
 	} `json:"error"`
 }
-
-var openAIClient = &http.Client{Timeout: 5 * time.Minute}
 
 // openaiErrorMessage 把非 200 的响应转成给用户看的提示。
 func openaiErrorMessage(raw []byte, status int) string {
@@ -200,7 +179,7 @@ func (Images) Generate(ctx context.Context, input GenerateImageInput) (Generated
 	req.Header.Set("Authorization", "Bearer "+*key)
 
 	// 复杂提示词可能要一两分钟才出图。
-	resp, err := openAIClient.Do(req)
+	resp, err := httpClient5m.Do(req)
 	if err != nil {
 		return GeneratedImage{}, fmt.Errorf("连不上 OpenAI，请检查网络或设置里的 API 地址。")
 	}

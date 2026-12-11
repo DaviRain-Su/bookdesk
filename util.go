@@ -86,21 +86,25 @@ func baseName(path string) string { return filepath.Base(path) }
 
 func extensionLower(path string) string { return strings.ToLower(filepath.Ext(path)) }
 
-func eqlIgnoreCase(a, b string) bool { return strings.EqualFold(a, b) }
-
-func containsIgnoreCase(haystack, needle string) bool {
-	if needle == "" {
-		return true
-	}
-	_, _, ok := indexRangeIgnoreCase(haystack, needle)
-	return ok
-}
-
 // indexRangeIgnoreCase 在 haystack 中大小写不敏感查找 needle，返回原文中的字节区间 [start, end)。
 // 逐 rune 匹配避免 Unicode 大小写映射改变 UTF-8 字节长度（如 İ / K）时偏移错位或越界。
 func indexRangeIgnoreCase(haystack, needle string) (int, int, bool) {
 	if needle == "" {
 		return 0, 0, false
+	}
+	hasCaseFold := false
+	for _, r := range needle {
+		if unicode.SimpleFold(r) != r {
+			hasCaseFold = true
+			break
+		}
+	}
+	if !hasCaseFold {
+		idx := strings.Index(haystack, needle)
+		if idx < 0 {
+			return 0, 0, false
+		}
+		return idx, idx + len(needle), true
 	}
 	nRunes := make([]rune, 0, len(needle))
 	for _, r := range needle {
@@ -171,7 +175,7 @@ func utf16Len(text string, byteLen int) int64 {
 	}
 	var units int64
 	for i := 0; i < byteLen; {
-		r, size := decodeRune(text[i:])
+		r, size := utf8.DecodeRuneInString(text[i:])
 		if r > 0xFFFF {
 			units += 2
 		} else {
@@ -180,24 +184,6 @@ func utf16Len(text string, byteLen int) int64 {
 		i += size
 	}
 	return units
-}
-
-func decodeRune(s string) (rune, int) {
-	if s == "" {
-		return 0xFFFD, 1
-	}
-	c := s[0]
-	switch {
-	case c < 0x80:
-		return rune(c), 1
-	case c&0xE0 == 0xC0 && len(s) >= 2:
-		return rune(c&0x1F)<<6 | rune(s[1]&0x3F), 2
-	case c&0xF0 == 0xE0 && len(s) >= 3:
-		return rune(c&0x0F)<<12 | rune(s[1]&0x3F)<<6 | rune(s[2]&0x3F), 3
-	case c&0xF8 == 0xF0 && len(s) >= 4:
-		return rune(c&0x07)<<18 | rune(s[1]&0x3F)<<12 | rune(s[2]&0x3F)<<6 | rune(s[3]&0x3F), 4
-	}
-	return 0xFFFD, 1
 }
 
 // splitCommand 按空白把设置里的命令拆成 argv。
