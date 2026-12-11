@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2, Sparkles, X } from "lucide-react";
 import { Images } from "../mygo";
+import { emitBookdesk } from "../lib/events";
 
 interface Props {
   open: boolean;
@@ -63,9 +64,10 @@ export default function ImageGenPanel({ open, onClose, boardId }: Props) {
         setPrompt("");
         return;
       }
-      window.dispatchEvent(new CustomEvent("bookdesk:add-image-card", {
-        detail: { relPath: result.relPath, boardId: targetBoard },
-      }));
+      emitBookdesk("bookdesk:add-image-card", {
+        relPath: result.relPath,
+        boardId: targetBoard,
+      });
       setPrompt("");
       closeRef.current();
     } catch (err) {
@@ -129,9 +131,10 @@ export default function ImageGenPanel({ open, onClose, boardId }: Props) {
         {pendingImage ? <div className="imagegen-pending" role="status">
           <p>图片已生成。画布已切换，结果已保留。</p>
           <button className="small-primary" onClick={() => {
-            window.dispatchEvent(new CustomEvent("bookdesk:add-image-card", {
-              detail: { relPath: pendingImage, boardId: boardRef.current },
-            }));
+            emitBookdesk("bookdesk:add-image-card", {
+              relPath: pendingImage,
+              boardId: boardRef.current,
+            });
             setPendingImage(null); closeRef.current();
           }}>放到当前画布</button>
         </div> : null}

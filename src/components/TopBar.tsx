@@ -7,14 +7,17 @@ import {
   Library,
   Maximize2,
   MessageCircle,
+  Moon,
   NotebookPen,
   PanelLeft,
   Pencil,
   Plus,
   Search,
   Settings,
+  Sun,
   Trash2,
 } from "lucide-react";
+import type { UiTheme } from "../lib/uiTheme";
 
 export interface BoardOption {
   id: string;
@@ -30,6 +33,8 @@ interface Props {
   searchOpen: boolean;
   settingsOpen: boolean;
   sidebarOpen: boolean;
+  uiTheme?: UiTheme;
+  onToggleTheme?: () => void;
   onToggleSidebar: () => void;
   onAddBook: () => void;
   onOpenLibrary: () => void;
@@ -55,6 +60,8 @@ export default function TopBar({
   searchOpen,
   settingsOpen,
   sidebarOpen,
+  uiTheme = "light",
+  onToggleTheme,
   onToggleSidebar,
   onAddBook,
   onOpenLibrary,
@@ -132,7 +139,9 @@ export default function TopBar({
   const secondaryActions: [string, () => void][] = [
     ["对话", onOpenChat],
     ["跨书搜索", onOpenSearch], [`摘录 ${highlightCount}`, onOpenExcerpts], ["书架", onOpenLibrary],
-    ["导入笔记", onImportNotes], ["添加书籍", onAddBook], ["设置", onOpenSettings],
+    ["导入笔记", onImportNotes], ["添加书籍", onAddBook],
+    ...(onToggleTheme ? [[uiTheme === "dark" ? "浅色外观" : "夜间外观", onToggleTheme] as [string, () => void]] : []),
+    ["设置", onOpenSettings],
   ];
 
   return (
@@ -286,6 +295,17 @@ export default function TopBar({
         <button className="icon-button" data-topbar-secondary onClick={onOpenLibrary} title="书架">
           <Library size={17} />
         </button>
+        {onToggleTheme ? (
+          <button
+            className={`icon-button ${uiTheme === "dark" ? "is-active" : ""}`}
+            data-topbar-secondary
+            onClick={onToggleTheme}
+            title={uiTheme === "dark" ? "切换到浅色外观" : "切换到夜间外观"}
+            aria-label={uiTheme === "dark" ? "切换到浅色外观" : "切换到夜间外观"}
+          >
+            {uiTheme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+          </button>
+        ) : null}
         <button
           className={`icon-button ${settingsOpen ? "is-active" : ""}`}
           data-topbar-secondary

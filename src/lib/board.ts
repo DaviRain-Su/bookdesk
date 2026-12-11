@@ -62,6 +62,12 @@ export function parseEdges(json: string | null | undefined): Edge[] {
         id: e.id,
         source: e.source,
         target: e.target,
+        ...(typeof e.sourceHandle === "string" && e.sourceHandle
+          ? { sourceHandle: e.sourceHandle }
+          : {}),
+        ...(typeof e.targetHandle === "string" && e.targetHandle
+          ? { targetHandle: e.targetHandle }
+          : {}),
         type: typeof e.type === "string" ? e.type : "default",
         ...(typeof e.label === "string" && e.label ? { label: e.label } : {}),
         ...(e.labelStyle && typeof e.labelStyle === "object"
@@ -105,6 +111,8 @@ export function serializeEdges(edges: Edge[]): string {
       id: e.id,
       source: e.source,
       target: e.target,
+      ...(e.sourceHandle ? { sourceHandle: e.sourceHandle } : {}),
+      ...(e.targetHandle ? { targetHandle: e.targetHandle } : {}),
       type: e.type,
       ...(typeof e.label === "string" && e.label ? { label: e.label } : {}),
       ...(e.labelStyle ? { labelStyle: e.labelStyle } : {}),

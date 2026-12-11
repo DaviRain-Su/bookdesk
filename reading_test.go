@@ -196,3 +196,114 @@ func TestReadingSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestBookmarksCRUDAndDedup(t *testing.T) {
+	setupIsolatedDB(t)
+	ctx := context.Background()
+	r := Reading{}
+
+	if err := insertBook(Book{
+		ID:          "book-bm",
+		Title:       "书签测试",
+		EpubRelPath: "books/book-bm/book.epub",
+		ImportedAt:  nowSeconds(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	b1, err := r.AddBookmark(ctx, SaveBookmarkInput{
+		BookID:     "book-bm",
+		CFI:        "epubcfi(/6/2!/4/2)",
+		SpineIndex: 1,
+		PageLabel:  strPtr("第一章"),
+	})
+	if err != nil {
+		t.Fatalf("AddBookmark 1: %v", err)
+	}
+	// 同 CFI 重复添加应幂等返回已有记录。
+	b1Dup, err := r.AddBookmark(ctx, SaveBookmarkInput{
+		BookID:     "book-bm",
+		CFI:        "epubcfi(/6/2!/4/2)",
+		SpineIndex: 1,
+	})
+	if err != nil {
+		t.Fatalf("AddBookmark dup: %v", err)
+	}
+	if b1Dup.ID != b1.ID {
+		t.Fatalf("expected duplicate bookmark to reuse id %s, got %s", b1.ID, b1Dup.ID)
+	}
+
+	b2, err := r.AddBookmark(ctx, SaveBookmarkInput{
+		BookID:     "book-bm",
+		CFI:        "epubcfi(/6/4!/4/6)",
+		SpineIndex: 2,
+		PageLabel:  strPtr("第二章"),
+	})
+	if err != nil {
+		t.Fatalf("AddBookmark 2: %v", err)
+	}
+
+	list, err := r.ListBookmarks(ctx, "book-bm")
+	if err != nil {
+		t.Fatalf("ListBookmarks: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 bookmarks, got %d", len(list))
+	}
+
+	if err := r.DeleteBookmark(ctx, b1.ID); err != nil {
+		t.Fatalf("DeleteBookmark: %v", err)
+	}
+	list, err = r.ListBookmarks(ctx, "book-bm")
+	if err != nil || len(list) != 1 || list[0].ID != b2.ID {
+		t.Fatalf("expected only %s left, got %+v, err=%v", b2.ID, list, err)
+	}
+
+	// 删书应级联清理该书剩余书签。
+	if err := deleteBook("book-bm"); err != nil {
+		t.Fatalf("deleteBook: %v", err)
+	}
+	list, err = r.ListBookmarks(ctx, "book-bm")
+	if err != nil || len(list) != 0 {
+		t.Fatalf("expected bookmarks cleared after deleteBook, got %+v, err=%v", list, err)
+	}
+}
+
+func TestListProgressReturnsAllBooks(t *testing.T) {
+	setupIsolatedDB(t)
+	ctx := context.Background()
+	r := Reading{}
+
+	if err := r.SaveProgress(ctx, BookProgress{
+		BookID:  "b1",
+		CFI:     "cfi-1",
+		Percent: 0.25,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveProgress(ctx, BookProgress{
+		BookID:  "b2",
+		CFI:     "cfi-2",
+		Percent: 0.99,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSetting("unrelated.setting", "ignore-me"); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := r.ListProgress(ctx)
+	if err != nil {
+		t.Fatalf("ListProgress: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 progress records, got %d: %+v", len(list), list)
+	}
+	got := map[string]float64{}
+	for _, item := range list {
+		got[item.BookID] = item.Percent
+	}
+	if got["b1"] != 0.25 || got["b2"] != 0.99 {
+		t.Fatalf("unexpected progress map: %+v", got)
+	}
+}

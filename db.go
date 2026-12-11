@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,50 +39,93 @@ func openDB() error {
 			_, _ = database.Execute(ctx, pragma)
 		}
 		// 先备份再迁移：迁移本身出问题时还有旧结构的快照可退回。
-		_ = backupDatabase(database, ctx)
+		if err := backupDatabase(database, ctx); err != nil {
+			log.Printf("启动备份数据库失败: %v", err)
+		}
 		dbErr = migrate(database)
 	})
 	return dbErr
 }
 
+func isSafeID(id string) bool {
+	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, "/\\\x00")
+}
+
 // backupDatabase 每次启动把库文件快照进 userData/backups/，保留最近 5 份。
 // 插件的 authorizer 禁止 VACUUM INTO（防止写插件目录之外的文件），所以改用
-// wal_checkpoint(TRUNCATE) 把 WAL 合回主库后再拷贝主库文件——那一刻快照是
-// 自洽的；之后的新写入照常进新的 WAL，不会动到已拷出的文件。
+// wal_checkpoint(TRUNCATE) 把 WAL 合回主库后再流式写入临时文件并原子改名；
+// 只有新快照确认落盘后才清理最旧的备份，避免失败时白丢旧快照。
 func backupDatabase(d *sqlite.DB, ctx context.Context) error {
+	_, err := backupDatabaseWithInfo(d, ctx)
+	return err
+}
+
+func backupDatabaseWithInfo(d *sqlite.DB, ctx context.Context) (BackupInfo, error) {
 	backupDir := filepath.Join(userDataDir, "backups")
-	entries, err := os.ReadDir(backupDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			if err := os.MkdirAll(backupDir, 0o755); err != nil {
-				return err
-			}
-		} else {
-			return err
-		}
+	if err := os.MkdirAll(backupDir, 0o755); err != nil {
+		return BackupInfo{}, err
 	}
-	// 时间戳命名，按文件名排序即按时间排序；文件数不足时不用删。
-	const keep = 5
-	var backups []string
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasPrefix(entry.Name(), "bookdesk-") && strings.HasSuffix(entry.Name(), ".db") {
-			backups = append(backups, entry.Name())
-		}
-	}
-	for len(backups) >= keep {
-		_ = os.Remove(filepath.Join(backupDir, backups[0]))
-		backups = backups[1:]
-	}
-	stamp := time.Now().Format("20060102-150405.000000")
-	target := filepath.Join(backupDir, "bookdesk-"+stamp+".db")
 	if _, err := d.Execute(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-		return err
+		return BackupInfo{}, err
 	}
-	data, err := os.ReadFile(filepath.Join(userDataDir, "bookdesk.db"))
+
+	stamp := time.Now().Format("20060102-150405.000000")
+	name := "bookdesk-" + stamp + ".db"
+	target := filepath.Join(backupDir, name)
+	tmpPath := target + ".tmp"
+
+	src, err := os.Open(filepath.Join(userDataDir, "bookdesk.db"))
 	if err != nil {
-		return err
+		return BackupInfo{}, err
 	}
-	return os.WriteFile(target, data, 0o644)
+	defer src.Close()
+
+	dst, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return BackupInfo{}, err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(tmpPath)
+		return BackupInfo{}, err
+	}
+	if err := dst.Sync(); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(tmpPath)
+		return BackupInfo{}, err
+	}
+	if err := dst.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return BackupInfo{}, err
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		_ = os.Remove(tmpPath)
+		return BackupInfo{}, err
+	}
+
+	const keep = 5
+	if entries, err := os.ReadDir(backupDir); err == nil {
+		var backups []string
+		for _, entry := range entries {
+			if !entry.IsDir() && strings.HasPrefix(entry.Name(), "bookdesk-") && strings.HasSuffix(entry.Name(), ".db") {
+				backups = append(backups, entry.Name())
+			}
+		}
+		for len(backups) > keep {
+			_ = os.Remove(filepath.Join(backupDir, backups[0]))
+			backups = backups[1:]
+		}
+	}
+
+	info, err := os.Stat(target)
+	if err != nil {
+		return BackupInfo{Name: name}, nil
+	}
+	return BackupInfo{
+		Name:    name,
+		Size:    info.Size(),
+		ModTime: info.ModTime().Unix(),
+	}, nil
 }
 
 func db() (*sqlite.DB, error) {
@@ -184,10 +230,20 @@ func migrate(d *sqlite.DB) error {
   text TEXT NOT NULL,
   created_at INTEGER NOT NULL
 )`,
+		`CREATE TABLE IF NOT EXISTS bookmarks (
+  id TEXT PRIMARY KEY,
+  book_id TEXT NOT NULL,
+  cfi TEXT NOT NULL,
+  spine_index INTEGER NOT NULL DEFAULT 0,
+  page_label TEXT,
+  excerpt TEXT,
+  created_at INTEGER NOT NULL
+)`,
 		"CREATE INDEX IF NOT EXISTS idx_highlights_book ON highlights(book_id)",
 		"CREATE INDEX IF NOT EXISTS idx_cards_source ON cards(source_book_id)",
 		"CREATE INDEX IF NOT EXISTS idx_characters_book ON characters(book_id)",
 		"CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_key, created_at)",
+		"CREATE INDEX IF NOT EXISTS idx_bookmarks_book ON bookmarks(book_id, created_at DESC)",
 	}
 	for _, sql := range statements {
 		if _, err := d.Execute(ctx, sql); err != nil {
@@ -382,34 +438,35 @@ func insertBook(book Book) error {
 // 阅读进度，连同 books/<id>/ 文件目录。书已不存在时幂等返回。
 // 引用这本书的摘录卡片保留（摘录是用户资产，只是书内定位会失效）。
 func deleteBook(bookID string) error {
+	if !isSafeID(bookID) {
+		return fmt.Errorf("无效的书籍 ID")
+	}
 	d, err := db()
 	if err != nil {
 		return err
 	}
 	ctx := context.Background()
-	if _, err := d.Execute(ctx, "DELETE FROM books WHERE id = ?", bookID); err != nil {
+	stmts := []sqlite.Statement{
+		{SQL: "DELETE FROM books WHERE id = ?", Args: []any{bookID}},
+		{SQL: "DELETE FROM book_text WHERE book_id = ?", Args: []any{bookID}},
+	}
+	if ftsReady {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  "DELETE FROM book_text_fts WHERE book_id = ?",
+			Args: []any{bookID},
+		})
+	}
+	stmts = append(stmts,
+		sqlite.Statement{SQL: "DELETE FROM highlights WHERE book_id = ?", Args: []any{bookID}},
+		sqlite.Statement{SQL: "DELETE FROM bookmarks WHERE book_id = ?", Args: []any{bookID}},
+		sqlite.Statement{SQL: "DELETE FROM characters WHERE book_id = ?", Args: []any{bookID}},
+		sqlite.Statement{SQL: "DELETE FROM chat_messages WHERE book_id = ?", Args: []any{bookID}},
+		sqlite.Statement{SQL: "DELETE FROM settings WHERE key = ?", Args: []any{readingProgressKey + bookID}},
+		// 上次读的书指向它则清掉，避免启动时恢复到不存在的书。
+		sqlite.Statement{SQL: "DELETE FROM settings WHERE key = ? AND value = ?", Args: []any{readingLastBookKey, bookID}},
+	)
+	if _, err := d.Transaction(ctx, stmts); err != nil {
 		return err
-	}
-	for _, stmt := range []struct {
-		sql  string
-		args []any
-	}{
-		{"DELETE FROM book_text WHERE book_id = ?", []any{bookID}},
-		{"DELETE FROM book_text_fts WHERE book_id = ?", []any{bookID}},
-		{"DELETE FROM highlights WHERE book_id = ?", []any{bookID}},
-		{"DELETE FROM characters WHERE book_id = ?", []any{bookID}},
-		{"DELETE FROM chat_messages WHERE book_id = ?", []any{bookID}},
-		{"DELETE FROM settings WHERE key = ?", []any{readingProgressKey + bookID}},
-	} {
-		if _, err := d.Execute(ctx, stmt.sql, stmt.args...); err != nil {
-			return err
-		}
-	}
-	// 上次读的书指向它则清掉，避免启动时恢复到不存在的书。
-	if last, err := getSetting(readingLastBookKey); err == nil && last != nil && *last == bookID {
-		if err := deleteSetting(readingLastBookKey); err != nil {
-			return err
-		}
 	}
 	return os.RemoveAll(filepath.Join(booksDir, bookID))
 }
@@ -1479,4 +1536,126 @@ func searchChapters(q string, bookID *string) ([]ChapterSearchRow, error) {
 		}
 	}
 	return searchChaptersInstr(q, bookID)
+}
+
+// ---------- bookmarks & all progress ----------
+
+func listBookmarks(bookID string) ([]Bookmark, error) {
+	d, err := db()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.Query(
+		context.Background(),
+		"SELECT id, book_id, cfi, spine_index, page_label, excerpt, created_at FROM bookmarks WHERE book_id = ? ORDER BY created_at DESC",
+		bookID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Bookmark, 0, len(rows.Values))
+	for _, row := range rows.Values {
+		out = append(out, Bookmark{
+			ID:         asString(row[0]),
+			BookID:     asString(row[1]),
+			CFI:        asString(row[2]),
+			SpineIndex: asInt(row[3]),
+			PageLabel:  asOptString(row[4]),
+			Excerpt:    asOptString(row[5]),
+			CreatedAt:  asInt(row[6]),
+		})
+	}
+	return out, nil
+}
+
+func addBookmark(input SaveBookmarkInput) (Bookmark, error) {
+	bookID := strings.TrimSpace(input.BookID)
+	cfi := strings.TrimSpace(input.CFI)
+	if bookID == "" || cfi == "" {
+		return Bookmark{}, fmt.Errorf("书签缺少书籍或页码定位")
+	}
+	d, err := db()
+	if err != nil {
+		return Bookmark{}, err
+	}
+	ctx := context.Background()
+	existing, err := d.Query(
+		ctx,
+		"SELECT id, book_id, cfi, spine_index, page_label, excerpt, created_at FROM bookmarks WHERE book_id = ? AND cfi = ? LIMIT 1",
+		bookID, cfi,
+	)
+	if err != nil {
+		return Bookmark{}, err
+	}
+	if len(existing.Values) > 0 {
+		row := existing.Values[0]
+		return Bookmark{
+			ID:         asString(row[0]),
+			BookID:     asString(row[1]),
+			CFI:        asString(row[2]),
+			SpineIndex: asInt(row[3]),
+			PageLabel:  asOptString(row[4]),
+			Excerpt:    asOptString(row[5]),
+			CreatedAt:  asInt(row[6]),
+		}, nil
+	}
+	bm := Bookmark{
+		ID:         newID("bm"),
+		BookID:     bookID,
+		CFI:        cfi,
+		SpineIndex: input.SpineIndex,
+		PageLabel:  input.PageLabel,
+		Excerpt:    input.Excerpt,
+		CreatedAt:  nowSeconds(),
+	}
+	if _, err := d.Execute(
+		ctx,
+		"INSERT INTO bookmarks (id, book_id, cfi, spine_index, page_label, excerpt, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		bm.ID, bm.BookID, bm.CFI, bm.SpineIndex, optStringArg(bm.PageLabel), optStringArg(bm.Excerpt), bm.CreatedAt,
+	); err != nil {
+		return Bookmark{}, err
+	}
+	return bm, nil
+}
+
+func deleteBookmark(id string) error {
+	d, err := db()
+	if err != nil {
+		return err
+	}
+	_, err = d.Execute(context.Background(), "DELETE FROM bookmarks WHERE id = ?", id)
+	return err
+}
+
+func listAllBookProgress() ([]BookProgress, error) {
+	d, err := db()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.Query(
+		context.Background(),
+		"SELECT key, value FROM settings WHERE key LIKE ?",
+		readingProgressKey+"%",
+	)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]BookProgress, 0, len(rows.Values))
+	for _, row := range rows.Values {
+		key := asString(row[0])
+		if !strings.HasPrefix(key, readingProgressKey) {
+			continue
+		}
+		bookID := strings.TrimPrefix(key, readingProgressKey)
+		if bookID == "" {
+			continue
+		}
+		var p BookProgress
+		if err := json.Unmarshal([]byte(asString(row[1])), &p); err != nil {
+			continue
+		}
+		p.BookID = bookID
+		out = append(out, p)
+	}
+	return out, nil
 }

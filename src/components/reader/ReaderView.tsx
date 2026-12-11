@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
   ArrowLeft,
+  Bookmark as BookmarkIcon,
   ChevronLeft,
   ChevronRight,
   Columns2,
@@ -17,9 +18,9 @@ import {
   Type,
   UnfoldHorizontal,
 } from "lucide-react";
-import { Characters, type Character, type ReadingSettings } from "../../mygo";
+import { Characters, Reading, type Bookmark, type Character, type ReadingSettings } from "../../mygo";
 import { convertHan } from "../../lib/han";
-import { EXPORT_BOOK_EVENT } from "../../lib/share";
+import { emitBookdesk } from "../../lib/events";
 import type { RevealTarget } from "../../lib/reveal";
 import FindPopover from "./FindPopover";
 import CommentPopover from "./CommentPopover";
@@ -85,6 +86,7 @@ export default function ReaderView({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [charactersOpen, setCharactersOpen] = useState(false);
   const [characters, setCharacters] = useState<Character[] | null>(null);
+  const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [pageElWidth, setPageElWidth] = useState(0);
   const [scrubPreview, setScrubPreview] = useState<{
     ratio: number;
@@ -94,6 +96,21 @@ export default function ReaderView({
 
   useEffect(() => {
     readerRef.current?.focus({ preventScroll: true });
+  }, [book.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve()
+      .then(() => Reading.listBookmarks(book.id))
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) setBookmarks(list);
+      })
+      .catch(() => {
+        if (!cancelled) setBookmarks([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [book.id]);
 
   useEffect(() => {
@@ -138,17 +155,13 @@ export default function ReaderView({
 
   const startChat = (character: Character) => {
     setCharactersOpen(false);
-    window.dispatchEvent(
-      new CustomEvent("bookdesk:open-chat", {
-        detail: {
-          characterId: character.id,
-          bookId: character.bookId,
-          bookTitle: book.title,
-          name: character.name,
-          description: character.description ?? "",
-        },
-      }),
-    );
+    emitBookdesk("bookdesk:open-chat", {
+      characterId: character.id,
+      bookId: character.bookId,
+      bookTitle: book.title,
+      name: character.name,
+      description: character.description ?? "",
+    });
   };
 
   const spread = settings.spread && !settings.vertical;
@@ -173,6 +186,46 @@ export default function ReaderView({
       })),
     [reader.toc, settings.convert],
   );
+  const activeBookmark = reader.currentCfi
+    ? (bookmarks.find((bm) => bm.cfi === reader.currentCfi) ?? null)
+    : null;
+
+  const toggleBookmark = async () => {
+    if (reader.status !== "ready" || !reader.currentCfi) return;
+    if (activeBookmark) {
+      try {
+        await Reading.deleteBookmark(activeBookmark.id);
+        setBookmarks((list) => list.filter((bm) => bm.id !== activeBookmark.id));
+        emitBookdesk("bookdesk:toast", { message: "已移除书签" });
+      } catch {
+        emitBookdesk("bookdesk:toast", { message: "移除书签失败", kind: "error" });
+      }
+      return;
+    }
+    try {
+      const saved = await Reading.addBookmark({
+        bookId: book.id,
+        cfi: reader.currentCfi,
+        spineIndex: reader.page.index,
+        pageLabel: displayChapter || null,
+        excerpt: null,
+      });
+      setBookmarks((list) => [saved, ...list.filter((bm) => bm.id !== saved.id)]);
+      emitBookdesk("bookdesk:toast", { message: "已添加书签" });
+    } catch {
+      emitBookdesk("bookdesk:toast", { message: "添加书签失败", kind: "error" });
+    }
+  };
+
+  const removeBookmark = async (id: string) => {
+    try {
+      await Reading.deleteBookmark(id);
+      setBookmarks((list) => list.filter((bm) => bm.id !== id));
+    } catch {
+      emitBookdesk("bookdesk:toast", { message: "移除书签失败", kind: "error" });
+    }
+  };
+
   const percentText = `${Math.round(reader.page.percent * 100)}%`;
   const chapterPageLabel = (() => {
     const { chapterPage, chapterEndPage, chapterTotal } = reader.page;
@@ -333,9 +386,7 @@ export default function ReaderView({
                 setFindOpen(false);
                 setTocOpen(false);
                 setCharactersOpen(false);
-                window.dispatchEvent(
-                  new CustomEvent(EXPORT_BOOK_EVENT, { detail: { bookId: book.id } }),
-                );
+                emitBookdesk("bookdesk:export-book", { bookId: book.id });
               }}
             >
               <FileOutput size={16} />
@@ -416,8 +467,16 @@ export default function ReaderView({
               <SearchIcon size={16} />
             </button>
             <button
+              className={`reader-tool ${activeBookmark ? "is-active" : ""}`}
+              title={activeBookmark ? "移除当前页书签" : "收藏当前页书签"}
+              onClick={() => void toggleBookmark()}
+              disabled={reader.status !== "ready" || !reader.currentCfi}
+            >
+              <BookmarkIcon size={16} fill={activeBookmark ? "currentColor" : "none"} />
+            </button>
+            <button
               className={`reader-tool ${tocOpen ? "is-active" : ""}`}
-              title="目录"
+              title="目录与书签"
               onClick={() => {
                 setSettingsOpen(false);
                 setFindOpen(false);
@@ -490,15 +549,11 @@ export default function ReaderView({
                   const current = reader.hover;
                   reader.dismissHover();
                   if (!current) return;
-                  window.dispatchEvent(
-                    new CustomEvent("bookdesk:lookup-word", {
-                      detail: {
-                        word: current.word,
-                        sentence: current.sentence,
-                        bookTitle: book.title,
-                      },
-                    }),
-                  );
+                  emitBookdesk("bookdesk:lookup-word", {
+                    word: current.word,
+                    sentence: current.sentence,
+                    bookTitle: book.title,
+                  });
                 }}
               >
                 <Languages size={13} />
@@ -528,11 +583,17 @@ export default function ReaderView({
           <TocPopover
             toc={displayToc}
             currentHref={reader.currentHref}
+            bookmarks={bookmarks}
             onClose={() => setTocOpen(false)}
             onJump={(href) => {
               setTocOpen(false);
               reader.jumpTo(href);
             }}
+            onJumpBookmark={(cfi) => {
+              setTocOpen(false);
+              reader.jumpTo(cfi);
+            }}
+            onDeleteBookmark={(id) => void removeBookmark(id)}
           />
         ) : null}
 

@@ -202,8 +202,7 @@ export default function ChatPanel({
       cancelled = true;
       window.clearTimeout(focus);
     };
-    // Updating a copy's name must not reset its conversation.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // 改人物复制体名字时不重置当前对话，仅随会话 key 或目标对象变化重新加载。
   }, [key, target]);
 
   useEffect(() => {

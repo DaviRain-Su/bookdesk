@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Loader2, PanelRight, PenTool, Send, Square, StickyNote, X } from "lucide-react";
+import { PanelRight, PenTool, Send, Square, StickyNote, X } from "lucide-react";
 import {
   askScopeHint,
   DETAIL_QUESTION,
@@ -11,7 +11,12 @@ import {
   type AskRequest,
 } from "../../lib/useAskSession";
 import { clampExplainPopover } from "../../lib/popover";
-import { generateDiagramWithCheck, type DiagramScript } from "../../lib/diagram";
+import { emitBookdesk } from "../../lib/events";
+import {
+  generateDiagramWithCheck,
+  isDiagramCancelled,
+  type DiagramScript,
+} from "../../lib/diagram";
 import DiagramPlayer from "../diagram/DiagramPlayer";
 import type { ExplainSession } from "./useEpubReader";
 
@@ -38,7 +43,15 @@ export default function ExplainPopover({ session, onClose, onSave }: Props) {
   const [drawStatus, setDrawStatus] = useState("");
   const [drawError, setDrawError] = useState("");
   const [diagram, setDiagram] = useState<DiagramScript | null>(null);
+  const diagramNodeIdRef = useRef<string | null>(null);
+  const drawAbortRef = useRef<AbortController | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      drawAbortRef.current?.abort();
+    };
+  }, []);
   const [host, setHost] = useState({ width: 640, height: 480 });
   useLayoutEffect(() => {
     const parent = rootRef.current?.parentElement;
@@ -73,16 +86,12 @@ export default function ExplainPopover({ session, onClose, onSave }: Props) {
 
   const expand = () => {
     retainAskTurn(request);
-    window.dispatchEvent(
-      new CustomEvent("bookdesk:ask-selection", {
-        detail: {
-          bookId: session.bookId,
-          bookTitle: session.bookTitle,
-          mode: session.mode,
-          selection: session.selection,
-        },
-      }),
-    );
+    emitBookdesk("bookdesk:ask-selection", {
+      bookId: session.bookId,
+      bookTitle: session.bookTitle,
+      mode: session.mode,
+      selection: session.selection,
+    });
     onClose();
   };
 
@@ -98,8 +107,15 @@ export default function ExplainPopover({ session, onClose, onSave }: Props) {
     }
   };
 
+  const stopDraw = () => {
+    drawAbortRef.current?.abort();
+    drawAbortRef.current = null;
+  };
+
   const drawDiagram = async () => {
     if (drawing || sessionApi.sending) return;
+    const controller = new AbortController();
+    drawAbortRef.current = controller;
     setDrawing(true);
     setDrawError("");
     setDrawStatus("正在构思图解…");
@@ -111,26 +127,30 @@ export default function ExplainPopover({ session, onClose, onSave }: Props) {
         selection: session.selection,
         explanation: transcript,
         allowFuture: sessionApi.allowFuture,
+        signal: controller.signal,
         onStatus: setDrawStatus,
       });
       setDiagram(outcome.script);
-      window.dispatchEvent(
-        new CustomEvent("bookdesk:add-diagram-card", {
-          detail: {
-            script: outcome.script,
-            title: outcome.script.title,
-            bookId: session.bookId,
-            quote: session.selection,
-            source: session.source,
-            location: session.location,
-            allowFuture: sessionApi.allowFuture,
-            repaired: outcome.repaired,
-          },
-        }),
-      );
+      if (!diagramNodeIdRef.current) {
+        diagramNodeIdRef.current = `diagram-${crypto.randomUUID()}`;
+      }
+      emitBookdesk("bookdesk:add-diagram-card", {
+        nodeId: diagramNodeIdRef.current,
+        script: outcome.script,
+        title: outcome.script.title,
+        bookId: session.bookId,
+        quote: session.selection,
+        source: session.source,
+        location: session.location,
+        allowFuture: sessionApi.allowFuture,
+        repaired: outcome.repaired,
+      });
     } catch (err) {
-      setDrawError(err instanceof Error ? err.message : String(err));
+      if (!isDiagramCancelled(err)) {
+        setDrawError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
+      if (drawAbortRef.current === controller) drawAbortRef.current = null;
       setDrawing(false);
       setDrawStatus("");
     }
@@ -212,19 +232,29 @@ export default function ExplainPopover({ session, onClose, onSave }: Props) {
         >
           再详细讲讲
         </button>
-        <button
-          type="button"
-          disabled={
-            drawing ||
-            sessionApi.sending ||
-            !sessionApi.messages.some((message) => message.role === "assistant")
-          }
-          onClick={() => void drawDiagram()}
-          title="把这段解释画成动态图解，并放到书桌"
-        >
-          {drawing ? <Loader2 size={13} className="spin" /> : <PenTool size={13} />}
-          {drawing ? "画图中…" : diagram ? "重画图解" : "画成图解"}
-        </button>
+        {drawing ? (
+          <button
+            type="button"
+            onClick={stopDraw}
+            title="停止生成图解"
+          >
+            <Square size={12} />
+            停止画图
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={
+              sessionApi.sending ||
+              !sessionApi.messages.some((message) => message.role === "assistant")
+            }
+            onClick={() => void drawDiagram()}
+            title="把这段解释画成动态图解，并放到书桌"
+          >
+            <PenTool size={13} />
+            {diagram ? "重画图解" : "画成图解"}
+          </button>
+        )}
         <button type="button" disabled={!canSave} onClick={() => void save()}>
           <StickyNote size={13} />
           {saved ? "已放到书桌" : saving ? "保存中…" : "存为卡片"}

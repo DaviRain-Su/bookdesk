@@ -347,8 +347,7 @@ export function useAskSession(request: AskRequest | null) {
         void Ai.cancel(turnId).catch(() => {});
       }
     };
-    // 相同的书、动作和选区不重置正在进行的请求。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // 相同的书、动作和选区不重置正在进行的请求，仅随 requestKey 切换。
   }, [requestKey]);
 
   useEffect(() => {
@@ -462,7 +461,7 @@ export function useAskSession(request: AskRequest | null) {
       void send(MODE_QUESTION[request.mode]);
     }, 0);
     return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // 解释/翻译仅在 requestKey 首次进入时自动触发，不随内部回调重建重复发送。
   }, [requestKey]);
 
   useEffect(() => {

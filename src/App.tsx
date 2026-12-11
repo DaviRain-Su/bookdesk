@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { event as appEvent, onFileDrop } from "mygo-runtime";
 import type { Edge, Node, Viewport } from "@xyflow/react";
 import TopBar, { type BoardOption } from "./components/TopBar";
+import ErrorBoundary from "./components/ErrorBoundary";
 import Toolbar, { type Tool } from "./components/Toolbar";
 import CanvasBoard, { markBoardDeleted, restoreBoardSaving } from "./components/CanvasBoard";
 import LibraryDrawer, { type LibraryBook } from "./components/LibraryDrawer";
@@ -13,16 +14,19 @@ import AskPanel, { type AskRequest } from "./components/AskPanel";
 import SettingsPanel from "./components/SettingsPanel";
 import ImageGenPanel from "./components/ImageGenPanel";
 import DiagramGenPanel from "./components/DiagramGenPanel";
+import DiagramLightbox, { type DiagramPreviewRequest } from "./components/diagram/DiagramLightbox";
 import LookupPanel, { type LookupRequest } from "./components/LookupPanel";
 import type { ReaderBook } from "./components/reader/ReaderView";
 import type { ReaderProgress } from "./components/reader/useEpubReader";
 import { DEFAULT_READER_SETTINGS } from "./components/reader/settings";
 import type { SearchHit } from "./lib/search";
 import type { BookLocation, Highlight } from "./types";
-import { Board, Library, Notes, Reading, events, type ReadingSettings } from "./mygo";
+import { Board, Library, Notes, Reading, events, type BookProgress, type ReadingSettings } from "./mygo";
 import { parseEdges, parseNodes, parseViewport } from "./lib/board";
-import { REVEAL_EVENT, type RevealTarget } from "./lib/reveal";
-import { EXPORT_BOOK_EVENT, SHARE_CARD_EVENT, type ShareCardRequest } from "./lib/share";
+import { emitBookdesk, onBookdesk } from "./lib/events";
+import { applyUiTheme, loadUiTheme, saveUiTheme, type UiTheme } from "./lib/uiTheme";
+import type { RevealTarget } from "./lib/reveal";
+import type { ShareCardRequest } from "./lib/share";
 import { createAutosave, flushOnLeave } from "./lib/autosave";
 
 type Toast = { id: string; message: string; kind: "info" | "error" };
@@ -58,15 +62,15 @@ function fileName(path: string): string {
 function syncBookCard(bookId: string, cfi: string) {
   // 等全屏阅读卸载或替换后再通知书卡，避免两个引擎同时跳转。
   window.setTimeout(() => {
-    window.dispatchEvent(new CustomEvent("bookdesk:sync-position", {
-      detail: { bookId, cfi },
-    }));
+    emitBookdesk("bookdesk:sync-position", { bookId, cfi });
   }, 0);
 }
 
 export default function App() {
   const [tool, setTool] = useState<Tool>("select");
+  const [uiTheme, setUiTheme] = useState<UiTheme>(() => loadUiTheme());
   const [books, setBooks] = useState<LibraryBook[]>([]);
+  const [progressByBook, setProgressByBook] = useState<Record<string, BookProgress>>({});
   const [board, setBoard] = useState<{ id: string; name: string } | null>(null);
   const [boardLoadError, setBoardLoadError] = useState<string | null>(null);
   const [boardRetrySeq, setBoardRetrySeq] = useState(0);
@@ -91,6 +95,7 @@ export default function App() {
   const [lookup, setLookup] = useState<LookupRequest | null>(null);
   const [shareRequest, setShareRequest] = useState<ShareCardRequest | null>(null);
   const [exportBookId, setExportBookId] = useState<string | null>(null);
+  const [diagramPreview, setDiagramPreview] = useState<DiagramPreviewRequest | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [highlightCount, setHighlightCount] = useState(0);
   const [boardBookIds, setBoardBookIds] = useState<string[]>([]);
@@ -161,9 +166,19 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    applyUiTheme(uiTheme);
+    saveUiTheme(uiTheme);
+  }, [uiTheme]);
+
   const refreshBooks = useCallback(async () => {
     try {
-      const list = await Library.list();
+      const [list, progressList] = await Promise.all([
+        Library.list(),
+        Promise.resolve()
+          .then(() => Reading.listProgress())
+          .catch(() => [] as BookProgress[]),
+      ]);
       setBooks(
         list.map((b) => ({
           id: b.id,
@@ -171,8 +186,14 @@ export default function App() {
           author: b.author,
           coverRelPath: b.coverRelPath,
           collection: b.collection,
+          importedAt: b.importedAt,
         })),
       );
+      if (Array.isArray(progressList)) {
+        const next: Record<string, BookProgress> = {};
+        for (const p of progressList) next[p.bookId] = p;
+        setProgressByBook(next);
+      }
     } catch (err) {
       toast(`读取书架失败：${errorText(err)}`, "error");
     }
@@ -224,20 +245,30 @@ export default function App() {
     settingsAutosave.schedule(next);
   }, [settingsAutosave]);
 
+  const toggleUiTheme = useCallback(() => {
+    setUiTheme((prev) => {
+      const next: UiTheme = prev === "dark" ? "light" : "dark";
+      if (next === "dark" && readerSettingsRef.current.theme !== "night") {
+        updateReaderSettings({ theme: "night" });
+      } else if (next === "light" && readerSettingsRef.current.theme === "night") {
+        updateReaderSettings({ theme: "paper" });
+      }
+      return next;
+    });
+  }, [updateReaderSettings]);
+
   useEffect(() => {
-    const onChanged = () => void refreshHighlights();
-    const onBooks = (event: Event) => {
-      const ids = (event as CustomEvent).detail?.bookIds;
+    const offChanged = onBookdesk("bookdesk:highlights-changed", () => void refreshHighlights());
+    const offBooks = onBookdesk("bookdesk:board-books", (detail) => {
+      const ids = detail?.bookIds;
       if (!Array.isArray(ids)) return;
       setBoardBookIds((prev) =>
         prev.length === ids.length && prev.every((v, i) => v === ids[i]) ? prev : ids,
       );
-    };
-    window.addEventListener("bookdesk:highlights-changed", onChanged);
-    window.addEventListener("bookdesk:board-books", onBooks);
+    });
     return () => {
-      window.removeEventListener("bookdesk:highlights-changed", onChanged);
-      window.removeEventListener("bookdesk:board-books", onBooks);
+      offChanged();
+      offBooks();
     };
   }, [refreshHighlights]);
 
@@ -393,11 +424,11 @@ export default function App() {
   }, []);
 
   const addBookToBoard = useCallback((book: LibraryBook) => {
-    window.dispatchEvent(
-      new CustomEvent("bookdesk:add-book", {
-        detail: { bookId: book.id, title: book.title, author: book.author },
-      }),
-    );
+    emitBookdesk("bookdesk:add-book", {
+      bookId: book.id,
+      title: book.title,
+      author: book.author,
+    });
   }, []);
 
   const setBookCollection = useCallback(
@@ -498,21 +529,17 @@ export default function App() {
     (bookId: string, title: string, author: string | null, reveal: RevealTarget) => {
       if (reader) {
         if (reader.book.id === bookId) {
-          window.dispatchEvent(new CustomEvent(REVEAL_EVENT, { detail: reveal }));
+          emitBookdesk("bookdesk:reveal-location", reveal);
         } else {
           void openReader(bookId, reveal.cfi ?? null, reveal);
         }
         return;
       }
       if (boardBookIds.includes(bookId)) {
-        window.dispatchEvent(new CustomEvent(REVEAL_EVENT, { detail: reveal }));
+        emitBookdesk("bookdesk:reveal-location", reveal);
         return;
       }
-      window.dispatchEvent(
-        new CustomEvent("bookdesk:add-book", {
-          detail: { bookId, title, author, reveal },
-        }),
-      );
+      emitBookdesk("bookdesk:add-book", { bookId, title, author, reveal });
     },
     [boardBookIds, openReader, reader],
   );
@@ -570,15 +597,10 @@ export default function App() {
   );
 
   useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent).detail as
-        | { bookId?: string; quote?: string; location?: BookLocation }
-        | undefined;
+    return onBookdesk("bookdesk:open-quote-location", (detail) => {
       if (!detail?.bookId || !detail.location) return;
       openBookLocation(detail.bookId, detail.quote ?? "", detail.location);
-    };
-    window.addEventListener("bookdesk:open-quote-location", handler);
-    return () => window.removeEventListener("bookdesk:open-quote-location", handler);
+    });
   }, [openBookLocation]);
 
   const toggleExcerpts = useCallback(() => {
@@ -617,9 +639,7 @@ export default function App() {
 
   const handleReaderProgress = useCallback((progress: ReaderProgress) => {
     readerProgressRef.current = progress;
-    window.dispatchEvent(
-      new CustomEvent("bookdesk:book-progress", { detail: progress }),
-    );
+    emitBookdesk("bookdesk:book-progress", progress);
   }, []);
 
   // handleDeleteBook 从书架删除一本书：正文索引、划线、进度一起清掉。
@@ -646,18 +666,7 @@ export default function App() {
   // 书卡和全屏阅读翻页时都往这里报进度；写库前稍微合并一下。
   useEffect(() => {
     const savers = new Map<string, ReturnType<typeof createAutosave<Parameters<typeof Reading.saveProgress>[0]>>>();
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent).detail as
-        | {
-            bookId?: string;
-            nodeId?: string;
-            cfi?: string;
-            spineIndex?: number;
-            percent?: number;
-            chapter?: string;
-            fromCardSync?: boolean;
-          }
-        | undefined;
+    const offProgress = onBookdesk("bookdesk:book-progress", (detail) => {
       if (!detail?.bookId || !detail.cfi) return;
       const bookId = detail.bookId;
       const pending = pendingCardSync.current.get(bookId);
@@ -665,6 +674,17 @@ export default function App() {
       if (pending && detail.nodeId && detail.fromCardSync) return;
       if (pending) pendingCardSync.current.delete(bookId);
       latestReading.current.set(bookId, { cfi: detail.cfi, spineIndex: detail.spineIndex, percent: detail.percent });
+      setProgressByBook((prev) => ({
+        ...prev,
+        [bookId]: {
+          bookId,
+          cfi: detail.cfi,
+          spineIndex: detail.spineIndex ?? 0,
+          percent: detail.percent ?? 0,
+          chapter: detail.chapter ?? "",
+          updatedAt: Date.now(),
+        },
+      }));
       let saver = savers.get(bookId);
       if (!saver) {
         saver = createAutosave(
@@ -682,13 +702,12 @@ export default function App() {
         chapter: detail.chapter ?? "",
         updatedAt: 0,
       });
-    };
+    });
     const stop = flushOnLeave(() => {
       for (const saver of savers.values()) void saver.flush();
     });
-    window.addEventListener("bookdesk:book-progress", handler);
     return () => {
-      window.removeEventListener("bookdesk:book-progress", handler);
+      offProgress();
       stop();
     };
   }, [saveError]);
@@ -716,22 +735,16 @@ export default function App() {
   }, [board, boardState, books, readerSettingsReady, openReader]);
 
   useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{ bookId?: string | null }>).detail;
+    return onBookdesk("bookdesk:active-book", (detail) => {
       setActiveBookId(typeof detail?.bookId === "string" ? detail.bookId : null);
-    };
-    window.addEventListener("bookdesk:active-book", handler);
-    return () => window.removeEventListener("bookdesk:active-book", handler);
+    });
   }, []);
 
   useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{ bookId?: string; cfi?: string | null }>).detail;
+    return onBookdesk("bookdesk:open-reader", (detail) => {
       if (!detail?.bookId) return;
       void openReader(detail.bookId, detail.cfi ?? null);
-    };
-    window.addEventListener("bookdesk:open-reader", handler);
-    return () => window.removeEventListener("bookdesk:open-reader", handler);
+    });
   }, [openReader]);
 
   const readerTarget = useCallback(() => {
@@ -839,11 +852,10 @@ export default function App() {
         toast(`${fileName(err.path)}：${err.message}`, "error");
       }
       if (result.notes.length > 0) {
-        window.dispatchEvent(
-          new CustomEvent("bookdesk:add-note-cards", {
-            detail: { notes: result.notes, skipped: result.skipped },
-          }),
-        );
+        emitBookdesk("bookdesk:add-note-cards", {
+          notes: result.notes,
+          skipped: result.skipped,
+        });
         return;
       }
       if (result.skipped > 0) {
@@ -857,10 +869,7 @@ export default function App() {
   }, [toast]);
 
   useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent).detail as
-        | { added?: number; skipped?: number }
-        | undefined;
+    return onBookdesk("bookdesk:note-cards-added", (detail) => {
       const added = detail?.added ?? 0;
       const skipped = detail?.skipped ?? 0;
       if (added > 0) {
@@ -868,9 +877,7 @@ export default function App() {
       } else if (skipped > 0) {
         toast("这些笔记都已经在书桌上了");
       }
-    };
-    window.addEventListener("bookdesk:note-cards-added", handler);
-    return () => window.removeEventListener("bookdesk:note-cards-added", handler);
+    });
   }, [toast]);
 
   useEffect(() => {
@@ -1039,24 +1046,18 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onChat = (event: Event) => {
-      const detail = (event as CustomEvent).detail as
-        | { characterId?: string | null; bookId?: string; name?: string; description?: string }
-        | undefined;
+    const offChat = onBookdesk("bookdesk:open-chat", (detail) => {
       if (!detail?.bookId) return;
       const book = books.find((b) => b.id === detail.bookId);
       openChatTarget({
         characterId: typeof detail.characterId === "string" ? detail.characterId : null,
         bookId: detail.bookId,
-        bookTitle: book?.title ?? "这本书",
+        bookTitle: book?.title ?? detail.bookTitle ?? "这本书",
         name: detail.name || "这个人物",
         description: detail.description ?? "",
       });
-    };
-    const onAsk = (event: Event) => {
-      const detail = (event as CustomEvent).detail as
-        | { bookId?: string; bookTitle?: string; mode?: string; selection?: string }
-        | undefined;
+    });
+    const offAsk = onBookdesk("bookdesk:ask-selection", (detail) => {
       if (!detail?.bookId || !detail.selection) return;
       const mode =
         detail.mode === "explain" || detail.mode === "translate"
@@ -1068,20 +1069,16 @@ export default function App() {
         mode,
         selection: detail.selection,
       });
-    };
-    const onLookup = (event: Event) => {
-      const detail = (event as CustomEvent).detail as
-        | { word?: string; sentence?: string; bookTitle?: string }
-        | undefined;
+    });
+    const offLookup = onBookdesk("bookdesk:lookup-word", (detail) => {
       if (!detail?.word) return;
       setLookup({
         word: detail.word,
         sentence: detail.sentence ?? "",
         bookTitle: detail.bookTitle ?? "",
       });
-    };
-    const onShare = (event: Event) => {
-      const detail = (event as CustomEvent<ShareCardRequest>).detail;
+    });
+    const offShare = onBookdesk("bookdesk:share-card", (detail) => {
       if (!detail?.quote?.trim()) return;
       const book = books.find((item) => item.id === detail.bookId);
       setShareRequest({
@@ -1090,44 +1087,45 @@ export default function App() {
         author: book?.author ?? detail.author ?? null,
         color: detail.color || "yellow",
       });
-    };
-    const onExport = (event: Event) => {
-      const detail = (event as CustomEvent<{ bookId?: string }>).detail;
+    });
+    const offExport = onBookdesk("bookdesk:export-book", (detail) => {
       if (!detail?.bookId) return;
       setExportBookId(detail.bookId);
-    };
-    window.addEventListener("bookdesk:open-chat", onChat);
-    window.addEventListener("bookdesk:ask-selection", onAsk);
-    window.addEventListener("bookdesk:lookup-word", onLookup);
-    window.addEventListener(SHARE_CARD_EVENT, onShare);
-    window.addEventListener(EXPORT_BOOK_EVENT, onExport);
+    });
     return () => {
-      window.removeEventListener("bookdesk:open-chat", onChat);
-      window.removeEventListener("bookdesk:ask-selection", onAsk);
-      window.removeEventListener("bookdesk:lookup-word", onLookup);
-      window.removeEventListener(SHARE_CARD_EVENT, onShare);
-      window.removeEventListener(EXPORT_BOOK_EVENT, onExport);
+      offChat();
+      offAsk();
+      offLookup();
+      offShare();
+      offExport();
     };
   }, [books]);
 
   // 全屏阅读里看不到画布，生成摘录卡或图解卡后回一句，免得以为没生效。
   useEffect(() => {
-    const onQuote = () => {
+    const offQuote = onBookdesk("bookdesk:quote-card-added", () => {
       if (reader) toast("已放到书桌");
-    };
-    const onDiagram = () => {
-      toast("图解卡已放到书桌");
-    };
-    window.addEventListener("bookdesk:quote-card-added", onQuote);
-    window.addEventListener("bookdesk:diagram-card-added", onDiagram);
+    });
+    const offDiagram = onBookdesk("bookdesk:diagram-card-added", (detail) => {
+      toast(detail?.updated ? "已更新书桌上的图解卡" : "图解卡已放到书桌");
+    });
+    const offPreviewDiagram = onBookdesk("bookdesk:preview-diagram", (detail) => {
+      if (!detail?.script) return;
+      setDiagramPreview(detail);
+    });
+    const offToast = onBookdesk("bookdesk:toast", (detail) => {
+      if (detail?.message) toast(detail.message, detail.kind ?? "info");
+    });
     return () => {
-      window.removeEventListener("bookdesk:quote-card-added", onQuote);
-      window.removeEventListener("bookdesk:diagram-card-added", onDiagram);
+      offQuote();
+      offDiagram();
+      offPreviewDiagram();
+      offToast();
     };
   }, [reader, toast]);
 
   const addTextCard = useCallback(() => {
-    window.dispatchEvent(new CustomEvent("bookdesk:add-text-card"));
+    emitBookdesk("bookdesk:add-text-card");
   }, []);
 
   const addImageCard = useCallback(async () => {
@@ -1139,9 +1137,7 @@ export default function App() {
         toast("画布已切换，请在目标画布重新选择图片。");
         return;
       }
-      window.dispatchEvent(
-        new CustomEvent("bookdesk:add-image-card", { detail: { relPath, boardId } }),
-      );
+      emitBookdesk("bookdesk:add-image-card", { relPath, boardId });
     } catch (err) {
       toast(`选择图片失败：${errorText(err)}`, "error");
     }
@@ -1158,6 +1154,8 @@ export default function App() {
           searchOpen={searchOpen}
           settingsOpen={settingsOpen}
           sidebarOpen={sidebarOpen}
+          uiTheme={uiTheme}
+          onToggleTheme={toggleUiTheme}
           onToggleSidebar={() => setSidebarOpen((v) => !v)}
           onAddBook={() => void runImport()}
           onOpenBoards={() => void refreshBoards()}
@@ -1218,7 +1216,7 @@ export default function App() {
               setImageGenOpen(false);
               setLibraryOpen((v) => !v);
             }}
-            onFitView={() => window.dispatchEvent(new CustomEvent("bookdesk:fit-view"))}
+            onFitView={() => emitBookdesk("bookdesk:fit-view")}
             onCreateBoard={() => void createBoard()}
             onGenerateImage={showImageGenerator}
             onGenerateDiagram={toggleDiagramGenerator}
@@ -1240,22 +1238,25 @@ export default function App() {
             />
           ) : null}
           {board && boardState ? (
-            <CanvasBoard
-              key={board.id}
-              tool={tool}
-              board={board}
-              initialNodes={boardState.nodes}
-              initialEdges={boardState.edges}
-              initialViewport={boardState.viewport}
-              hasStoredViewport={boardState.stored}
-              hasBooks={books.length > 0}
-              onAddBook={() => void runImport()}
-              onOpenLibrary={() => {
-                setSearchOpen(false);
-                setLibraryOpen(true);
-              }}
-              onSaveError={saveError}
-            />
+            <ErrorBoundary variant="panel" title="画布显示遇到问题" resetKey={board.id}>
+              <CanvasBoard
+                key={board.id}
+                tool={tool}
+                board={board}
+                initialNodes={boardState.nodes}
+                initialEdges={boardState.edges}
+                initialViewport={boardState.viewport}
+                hasStoredViewport={boardState.stored}
+                hasBooks={books.length > 0}
+                darkMode={uiTheme === "dark"}
+                onAddBook={() => void runImport()}
+                onOpenLibrary={() => {
+                  setSearchOpen(false);
+                  setLibraryOpen(true);
+                }}
+                onSaveError={saveError}
+              />
+            </ErrorBoundary>
           ) : boardLoadError ? (
             <div className="canvas-wrap">
               <div className="canvas-empty">
@@ -1278,26 +1279,33 @@ export default function App() {
           )}
         </div>
         {reader ? (
-          <Suspense fallback={null}>
-            <ReaderView
-              key={`${reader.book.id}:${reader.initialCfi ?? "start"}`}
-              book={reader.book}
-              settings={readerSettings}
-              initialCfi={reader.initialCfi}
-              initialSpineIndex={reader.initialSpineIndex}
-              initialPercent={reader.initialPercent}
-              initialReveal={reader.initialReveal}
-              onSettingsChange={updateReaderSettings}
-              onClose={closeReader}
-              onProgress={handleReaderProgress}
-              onOpenExcerpts={toggleExcerpts}
-              onOpenSearch={toggleSearch}
-            />
-          </Suspense>
+          <ErrorBoundary
+            variant="panel"
+            title="阅读器遇到问题"
+            resetKey={`${reader.book.id}:${reader.initialCfi ?? "start"}`}
+          >
+            <Suspense fallback={null}>
+              <ReaderView
+                key={`${reader.book.id}:${reader.initialCfi ?? "start"}`}
+                book={reader.book}
+                settings={readerSettings}
+                initialCfi={reader.initialCfi}
+                initialSpineIndex={reader.initialSpineIndex}
+                initialPercent={reader.initialPercent}
+                initialReveal={reader.initialReveal}
+                onSettingsChange={updateReaderSettings}
+                onClose={closeReader}
+                onProgress={handleReaderProgress}
+                onOpenExcerpts={toggleExcerpts}
+                onOpenSearch={toggleSearch}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : null}
         <LibraryDrawer
           open={libraryOpen}
           books={books}
+          progressByBook={progressByBook}
           onClose={() => setLibraryOpen(false)}
           onAdd={(book) => {
             addBookToBoard(book);
@@ -1390,6 +1398,11 @@ export default function App() {
           />
         </Suspense>
       ) : null}
+      <DiagramLightbox
+        request={diagramPreview}
+        onClose={() => setDiagramPreview(null)}
+        onNotice={(message, kind) => toast(message, kind)}
+      />
 
       <div className="toasts">
         {toasts.map((t) => (

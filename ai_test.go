@@ -229,7 +229,11 @@ func TestPostMessagesStreamStopKeepsPartialText(t *testing.T) {
 			srv.URL, "key", "model", "system", "low",
 			[]anthropicMessage{{Role: "user", Content: "hi"}}, 100)}
 	}()
-	<-first
+	select {
+	case <-first:
+	case res := <-ch:
+		t.Fatalf("request finished before streaming started: %+v", res.reply)
+	}
 	builtinCancel("turn-stop")
 	reply := (<-ch).reply
 	// 取消时可能已读到半截（保留并标注「已停止」），也可能一截都没读到。
@@ -1347,6 +1351,103 @@ func TestDiagramPromptRespectsSpoilerGuard(t *testing.T) {
 	})
 	if !strings.Contains(repairUser, "静态几何检查发现的问题") || !strings.Contains(repairUser, "文本重叠") {
 		t.Fatalf("expected repair feedback in user message: %s", repairUser)
+	}
+
+	// 未打开书卡（VisibleText 为空）时，应补充之前已读章节节选，仍不能泄露后续章节。
+	_, closedBookUser := diagramUserMessage(DiagramInput{
+		Prompt:            "整理前文脉络",
+		BookID:            "book-diag",
+		BookTitle:         "测试小说",
+		VisibleText:       "",
+		CurrentSpineIndex: 1,
+		AllowFuture:       false,
+	})
+	if !strings.Contains(closedBookUser, "已读前文节选") || !strings.Contains(closedBookUser, "第一章开头发生了约定") {
+		t.Fatalf("expected prior chapter excerpt when VisibleText is empty: %s", closedBookUser)
+	}
+	if strings.Contains(closedBookUser, "第二章的秘密结局") {
+		t.Fatalf("closed-book fallback leaked current/future chapter: %s", closedBookUser)
+	}
+
+	// 多本书分析：每本书各自按已读进度拼接，不能泄露各自后续章节。
+	if err := insertBook(Book{
+		ID: "book-diag-2", Title: "第二本书", EpubRelPath: "books/book-diag-2/book.epub", ImportedAt: nowSeconds(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertChapters("book-diag-2", []ChapterRow{
+		{SpineIndex: 0, Href: "b2-1.xhtml", Text: "第二本书开头提出了一个哲学假设。"},
+		{SpineIndex: 1, Href: "b2-2.xhtml", Text: "第二本书后文的隐藏反转绝不能剧透。"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	multiSys, multiUser := diagramUserMessage(DiagramInput{
+		Prompt: "对比两本书的核心冲突",
+		Books: []DiagramBookContext{
+			{BookID: "book-diag", BookTitle: "测试小说", VisibleText: "这是当前页的句子。", CurrentSpineIndex: 0},
+			{BookID: "book-diag-2", BookTitle: "第二本书", VisibleText: "", CurrentSpineIndex: 1},
+		},
+		AllowFuture: false,
+	})
+	if !strings.Contains(multiSys, spoilerGuardInstruction) {
+		t.Fatalf("multi-book diagram must include spoiler guard")
+	}
+	if !strings.Contains(multiUser, "参考书籍 1") || !strings.Contains(multiUser, "参考书籍 2") {
+		t.Fatalf("multi-book user message should label each book: %s", multiUser)
+	}
+	if !strings.Contains(multiUser, "第二本书开头提出了一个哲学假设") {
+		t.Fatalf("multi-book user message missing book 2 prior excerpt: %s", multiUser)
+	}
+	if strings.Contains(multiUser, "终极结局") || strings.Contains(multiUser, "隐藏反转") {
+		t.Fatalf("multi-book user message leaked future text: %s", multiUser)
+	}
+
+	// 自动带入所选书的个人划线与评论，并按已读章节过滤后续章节划线。
+	comment := "这是全书最关键的出发点"
+	pageLabel := "第一章"
+	if err := insertHighlight(Highlight{
+		ID:     "hl-past",
+		BookID: "book-diag",
+		Location: BookLocation{
+			BookID:     "book-diag",
+			SpineIndex: 0,
+			PageLabel:  &pageLabel,
+		},
+		Text:      "第一章开头发生了约定",
+		Color:     "yellow",
+		CreatedAt: nowSeconds(),
+		Comment:   &comment,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertHighlight(Highlight{
+		ID:     "hl-future",
+		BookID: "book-diag",
+		Location: BookLocation{
+			BookID:     "book-diag",
+			SpineIndex: 1,
+		},
+		Text:      "第二章的秘密结局",
+		Color:     "yellow",
+		CreatedAt: nowSeconds(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, hlUser := diagramUserMessage(DiagramInput{
+		Prompt: "结合我的划线画结构图",
+		Books: []DiagramBookContext{
+			{BookID: "book-diag", BookTitle: "测试小说", VisibleText: "这是当前页的句子。", CurrentSpineIndex: 0},
+		},
+		AllowFuture: false,
+	})
+	if !strings.Contains(hlUser, "读者在这本书里的划线与笔记") ||
+		!strings.Contains(hlUser, "第一章开头发生了约定") ||
+		!strings.Contains(hlUser, "这是全书最关键的出发点") {
+		t.Fatalf("expected reader highlight & comment in diagram context: %s", hlUser)
+	}
+	if strings.Contains(hlUser, "第二章的秘密结局") {
+		t.Fatalf("future highlight leaked into spoiler-guarded diagram context: %s", hlUser)
 	}
 }
 

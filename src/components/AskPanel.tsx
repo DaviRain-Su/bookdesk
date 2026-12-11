@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Languages, Lightbulb, Loader2, PenTool, Send, Sparkles, Square, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Languages, Lightbulb, PenTool, Send, Sparkles, Square, X } from "lucide-react";
 import {
   askScopeHint,
   DETAIL_QUESTION,
@@ -9,7 +9,12 @@ import {
   type AskMode,
   type AskRequest,
 } from "../lib/useAskSession";
-import { generateDiagramWithCheck, type DiagramScript } from "../lib/diagram";
+import {
+  generateDiagramWithCheck,
+  isDiagramCancelled,
+  type DiagramScript,
+} from "../lib/diagram";
+import { emitBookdesk } from "../lib/events";
 import DiagramPlayer from "./diagram/DiagramPlayer";
 
 export type { AskMode, AskRequest };
@@ -48,16 +53,34 @@ export default function AskPanel({ request, onClose }: Props) {
   const [drawStatus, setDrawStatus] = useState("");
   const [drawError, setDrawError] = useState("");
   const [diagram, setDiagram] = useState<DiagramScript | null>(null);
+  const diagramNodeIdRef = useRef<string | null>(null);
+  const drawAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    drawAbortRef.current?.abort();
+    drawAbortRef.current = null;
+    diagramNodeIdRef.current = null;
     setDrawing(false);
     setDrawStatus("");
     setDrawError("");
     setDiagram(null);
   }, [request?.bookId, request?.mode, request?.selection]);
 
+  useEffect(() => {
+    return () => {
+      drawAbortRef.current?.abort();
+    };
+  }, []);
+
+  const stopDraw = () => {
+    drawAbortRef.current?.abort();
+    drawAbortRef.current = null;
+  };
+
   const drawDiagram = async () => {
     if (!request || drawing || sending) return;
+    const controller = new AbortController();
+    drawAbortRef.current = controller;
     setDrawing(true);
     setDrawError("");
     setDrawStatus("正在构思图解…");
@@ -70,25 +93,29 @@ export default function AskPanel({ request, onClose }: Props) {
         selection: request.selection,
         explanation: transcript,
         allowFuture,
+        signal: controller.signal,
         onStatus: setDrawStatus,
       });
       setDiagram(outcome.script);
-      window.dispatchEvent(
-        new CustomEvent("bookdesk:add-diagram-card", {
-          detail: {
-            script: outcome.script,
-            title: outcome.script.title,
-            bookId: request.bookId,
-            quote: request.selection,
-            source: request.bookTitle,
-            allowFuture,
-            repaired: outcome.repaired,
-          },
-        }),
-      );
+      if (!diagramNodeIdRef.current) {
+        diagramNodeIdRef.current = `diagram-${crypto.randomUUID()}`;
+      }
+      emitBookdesk("bookdesk:add-diagram-card", {
+        nodeId: diagramNodeIdRef.current,
+        script: outcome.script,
+        title: outcome.script.title,
+        bookId: request.bookId,
+        quote: request.selection,
+        source: request.bookTitle,
+        allowFuture,
+        repaired: outcome.repaired,
+      });
     } catch (err) {
-      setDrawError(err instanceof Error ? err.message : String(err));
+      if (!isDiagramCancelled(err)) {
+        setDrawError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
+      if (drawAbortRef.current === controller) drawAbortRef.current = null;
       setDrawing(false);
       setDrawStatus("");
     }
@@ -191,19 +218,29 @@ export default function AskPanel({ request, onClose }: Props) {
                 再详细讲讲
               </button>
               {mode !== "translate" ? (
-                <button
-                  className="chat-detail"
-                  disabled={
-                    drawing ||
-                    sending ||
-                    !messages.some((message) => message.role === "assistant")
-                  }
-                  onClick={() => void drawDiagram()}
-                  title="把这段问答画成动态图解，并放到书桌"
-                >
-                  {drawing ? <Loader2 size={12} className="spin" /> : <PenTool size={12} />}
-                  {drawing ? "画图中…" : diagram ? "重画图解" : "画成图解"}
-                </button>
+                drawing ? (
+                  <button
+                    className="chat-detail"
+                    onClick={stopDraw}
+                    title="停止生成图解"
+                  >
+                    <Square size={12} />
+                    停止画图
+                  </button>
+                ) : (
+                  <button
+                    className="chat-detail"
+                    disabled={
+                      sending ||
+                      !messages.some((message) => message.role === "assistant")
+                    }
+                    onClick={() => void drawDiagram()}
+                    title="把这段问答画成动态图解，并放到书桌"
+                  >
+                    <PenTool size={12} />
+                    {diagram ? "重画图解" : "画成图解"}
+                  </button>
+                )
               ) : null}
             </div>
 

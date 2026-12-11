@@ -63,6 +63,9 @@ window.mygo = {
       case "Reading.GetSettings": return { ...DEFAULT_READER_SETTINGS };
       case "Reading.GetState": return { lastMode: "desk", lastBookId: "" };
       case "Reading.GetProgress": return null;
+      case "Reading.ListProgress":
+      case "Reading.ListBookmarks":
+      case "Library.ListBackups": return [];
       case "Reading.SaveProgress":
         if (failProgress) throw new Error("模拟进度写入失败");
         return;

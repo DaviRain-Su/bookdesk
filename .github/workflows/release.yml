@@ -32,6 +32,53 @@ jobs:
       - name: 构建 macOS 通用包
         run: CGO_ENABLED=1 go run github.com/egoist/mygo/cmd/mygo build -platform darwin/universal .
 
+      - name: 可选 Apple Developer ID 签名与公证
+        if: ${{ secrets.APPLE_SIGNING_CERT_P12 != '' && secrets.APPLE_SIGNING_CERT_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
+        env:
+          APPLE_SIGNING_CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
+          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASS="bookdesk-ci-keychain"
+          CERT_PATH="$RUNNER_TEMP/signing-cert.p12"
+          echo "$APPLE_SIGNING_CERT_P12" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_SIGNING_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          APP_PATH=$(find build -name '*.app' -maxdepth 3 -print -quit)
+          DMG_PATH=$(find build -name '*.dmg' -maxdepth 3 -print -quit)
+          if [ -z "$APP_PATH" ] || [ -z "$DMG_PATH" ]; then
+            echo "缺少待签名的 .app 或 .dmg 产物" >&2
+            exit 1
+          fi
+          codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+
+          VOL_NAME=$(basename "$APP_PATH" .app)
+          rm -f "$DMG_PATH"
+          hdiutil create -volname "$VOL_NAME" -srcfolder "$APP_PATH" -ov -format UDZO "$DMG_PATH"
+          codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DMG_PATH"
+
+          if [ -n "${APPLE_NOTARY_APPLE_ID:-}" ] && [ -n "${APPLE_NOTARY_PASSWORD:-}" ] && [ -n "${APPLE_NOTARY_TEAM_ID:-}" ]; then
+            xcrun notarytool submit "$DMG_PATH" \
+              --apple-id "$APPLE_NOTARY_APPLE_ID" \
+              --password "$APPLE_NOTARY_PASSWORD" \
+              --team-id "$APPLE_NOTARY_TEAM_ID" \
+              --wait
+            xcrun stapler staple "$DMG_PATH"
+          fi
+          rm -f "$CERT_PATH"
+          security delete-keychain "$KEYCHAIN_PATH" || true
+
       - name: 收集产物并生成校验和
         run: |
           set -euo pipefail

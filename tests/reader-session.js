@@ -67,6 +67,9 @@ window.mygo = {
       case "Library.EpubURL": return urls[args[0]];
       case "Notes.ListHighlights":
       case "Notes.ListCards":
+      case "Reading.ListProgress":
+      case "Reading.ListBookmarks":
+      case "Library.ListBackups":
       case "Characters.List": return [];
       case "Board.List": return [{ ...board, folder: null }];
       case "Board.Load": return structuredClone(board);

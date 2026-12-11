@@ -228,3 +228,27 @@ func (Reading) SaveProgress(ctx context.Context, p BookProgress) error {
 	}
 	return setSetting(readingProgressKey+bookID, string(raw))
 }
+
+func (Reading) ListProgress(ctx context.Context) ([]BookProgress, error) {
+	return listAllBookProgress()
+}
+
+func (Reading) ListBookmarks(ctx context.Context, bookID string) ([]Bookmark, error) {
+	bookID = strings.TrimSpace(bookID)
+	if bookID == "" {
+		return []Bookmark{}, nil
+	}
+	return listBookmarks(bookID)
+}
+
+func (Reading) AddBookmark(ctx context.Context, input SaveBookmarkInput) (Bookmark, error) {
+	return addBookmark(input)
+}
+
+func (Reading) DeleteBookmark(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	return deleteBookmark(id)
+}

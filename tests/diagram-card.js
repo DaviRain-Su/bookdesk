@@ -9,6 +9,10 @@ import "../src/styles.css";
 
 const listeners = new Map();
 const diagramCalls = [];
+const cancelledTurns = [];
+const copiedPngs = [];
+const savedPngs = [];
+let slowDiagramResolver = null;
 
 // 故意在第一次调用返回一个带重叠 + 穿框 + 错误引用的坏脚本，验证自动自修闭环
 const BROKEN_SCRIPT = {
@@ -94,7 +98,34 @@ const boards = new Map([
       id: "board-1",
       name: "图解验证画布",
       viewportJson: JSON.stringify({ x: 0, y: 0, zoom: 1 }),
-      nodesJson: JSON.stringify([]),
+      nodesJson: JSON.stringify([
+        {
+          id: "seed-card-1",
+          type: "text",
+          position: { x: 40, y: 40 },
+          data: {
+            title: "旧信中的约定",
+            quote: "北方有一封未曾拆封的家族旧信。",
+            body: "暗示主角必须离开故乡。",
+            source: "北方旧信 · 第一章",
+            sourceBookId: "book-1",
+          },
+          style: { width: 260 },
+        },
+        {
+          id: "seed-card-2",
+          type: "text",
+          position: { x: 40, y: 260 },
+          data: {
+            title: "南方商道的秩序",
+            quote: "商路靠契约而不是血缘维系。",
+            body: "与北方家族传统形成鲜明对照。",
+            source: "南方商录 · 第三章",
+            sourceBookId: "book-2",
+          },
+          style: { width: 260 },
+        },
+      ]),
       edgesJson: JSON.stringify([]),
       updatedAt: 1,
     },
@@ -117,16 +148,27 @@ window.mygo = {
         {
           id: "book-1",
           title: "北方旧信",
-          author: "测试作者",
+          author: "测试作者甲",
           language: "zh",
           coverRelPath: null,
           epubRelPath: "books/book-1/book.epub",
           collection: null,
           importedAt: 1,
         },
+        {
+          id: "book-2",
+          title: "南方商录",
+          author: "测试作者乙",
+          language: "zh",
+          coverRelPath: null,
+          epubRelPath: "books/book-2/book.epub",
+          collection: null,
+          importedAt: 2,
+        },
       ];
     }
     if (method === "Library.TakePendingOpenFiles") return [];
+    if (method === "Reading.ListProgress" || method === "Reading.ListBookmarks" || method === "Library.ListBackups") return [];
     if (method === "Notes.ListHighlights") return [];
     if (method === "Notes.SaveCard") {
       const input = args[0] ?? {};
@@ -147,8 +189,36 @@ window.mygo = {
       };
     }
     if (method === "Reading.GetState") return { lastMode: "desk", lastBookId: "" };
+    if (method === "Reading.GetProgress") {
+      if (args[0] === "book-2") {
+        return {
+          bookId: "book-2",
+          cfi: "epubcfi(/6/6!/4/2)",
+          spineIndex: 2,
+          percent: 0.25,
+          chapter: "第三章 契约之城",
+          updatedAt: 2,
+        };
+      }
+      return {
+        bookId: args[0],
+        cfi: "epubcfi(/6/10!/4/2)",
+        spineIndex: 4,
+        percent: 0.42,
+        chapter: "第四章 北行前夜",
+        updatedAt: 1,
+      };
+    }
     if (method === "Reading.SaveSettings" || method === "Reading.SetLastMode" || method === "Reading.SetLastBook") {
       return;
+    }
+    if (method === "Share.CopyDiagramPNG") {
+      copiedPngs.push(args[0]);
+      return;
+    }
+    if (method === "Share.SaveDiagramPNG") {
+      savedPngs.push({ title: args[0], png: args[1] });
+      return { path: `/tmp/${args[0]}.png`, cancelled: false };
     }
     if (method === "Board.List") {
       return [...boards.values()].map((b) => ({ id: b.id, name: b.name, folder: null, updatedAt: b.updatedAt }));
@@ -158,13 +228,29 @@ window.mygo = {
       boards.set(args[0].id, args[0]);
       return;
     }
-    if (method === "Ai.WarmUp" || method === "Ai.Cancel") return;
+    if (method === "Ai.WarmUp") return;
+    if (method === "Ai.Cancel") {
+      cancelledTurns.push(args[0]);
+      if (slowDiagramResolver) {
+        slowDiagramResolver({ ok: false, text: "", message: "已停止。" });
+        slowDiagramResolver = null;
+      }
+      return;
+    }
     if (method === "Ai.Ask") {
       return { ok: true, text: "这段话点出了信件与人物动身之间的因果关系。", message: "" };
     }
     if (method === "Ai.Diagram") {
       const input = args[0];
       diagramCalls.push(input);
+      if (String(input.prompt).includes("慢请求")) {
+        for (const fn of listeners.get("acp:update") ?? []) {
+          fn({ turnId: input.turnId, kind: "text", text: '{"diagram":1,"steps":[{"say":"第一步"' });
+        }
+        return await new Promise((resolve) => {
+          slowDiagramResolver = resolve;
+        });
+      }
       if (input.checkFeedback) {
         return { ok: true, text: JSON.stringify(CLEAN_SCRIPT), message: "" };
       }
@@ -268,15 +354,38 @@ try {
   const panel = document.querySelector(".diagramgen-panel");
   assert(panel && !panel.classList.contains("is-hidden"), "打开画布轻量「画图解」浮层");
 
-  // 2. 点选一个快捷提示并点击「画到画布」
+  // 2. 验证自动带入整块画布的两张跨书原卡 + 自动多选两本参考书籍
+  const bookPills = [...panel.querySelectorAll(".diagramgen-book-pill")];
+  const pickedPills = bookPills.filter((b) => b.classList.contains("is-picked"));
+  assert(
+    pickedPills.length === 2,
+    `自动勾选了画布卡片涉及的两本参考书籍（实际 ${pickedPills.length} 本）`,
+  );
+  assert(
+    panel.textContent.includes("整块画布 (2)") && panel.textContent.includes("跨书联动"),
+    "专题白板自动切换为跨书联动与整板卡片分析模式",
+  );
   const chip = panel.querySelector(".diagramgen-chip");
   chip.click();
   await wait(50);
   const goBtn = [...panel.querySelectorAll("button")].find((b) => b.textContent.includes("画到画布"));
   goBtn.click();
 
-  // 3. 等待图解卡落到画布并验证自动自修闭环触发了第 2 次修复请求
+  // 3. 等待图解卡落到画布并验证：多书各自持久化进度（book-1=4, book-2=2）+ 卡片出处 + 自动自修闭环
   const card = await waitFor(() => document.querySelector(".diagram-card"), "图解卡未落到画布");
+  const firstBooks = diagramCalls[0].books ?? [];
+  assert(
+    firstBooks.length === 2 &&
+      firstBooks.some((b) => b.bookId === "book-1" && b.currentSpineIndex === 4) &&
+      firstBooks.some((b) => b.bookId === "book-2" && b.currentSpineIndex === 2),
+    "多书分析请求为每本书各自解析了真实的持久化阅读进度",
+  );
+  assert(
+    String(diagramCalls[0].cardContext).includes("出处：北方旧信 · 第一章") &&
+      String(diagramCalls[0].cardContext).includes("出处：南方商录 · 第三章") &&
+      String(diagramCalls[0].cardContext).includes("[id=seed-card-1]"),
+    "画布卡片上下文完整携带卡片 ID 与所属书名章节出处",
+  );
   assert(diagramCalls.length === 2, `初版剧本报错后自动触发自修闭环（实际调用 ${diagramCalls.length} 次）`);
   assert(Boolean(diagramCalls[1].checkFeedback), "自修请求携带静态几何检查反馈");
   assert(card.textContent.includes("事件因果图解"), "图解卡标题渲染正确");
@@ -284,15 +393,26 @@ try {
   const canvas = card.querySelector("canvas.diagram-canvas");
   assert(canvas && canvas.width > 0 && canvas.height > 0, "roughjs 手绘 Canvas 渲染成功");
 
-  // 4. 点击播放按钮，确认进度条与时间变化
+  // 4. 点击播放、测试播放中「从头播放」重置进度、以及「上一步 / 下一步」按步查看
   const playBtn = card.querySelector('button[aria-label="播放动画"]');
   playBtn.click();
-  await wait(300);
+  await wait(350);
   assert(Boolean(card.querySelector('button[aria-label="暂停"]')), "点击播放后切到播放状态");
-  card.querySelector('button[aria-label="暂停"]').click();
-  await wait(50);
+  card.querySelector('button[aria-label="从头播放"]').click();
+  await wait(80);
+  const seekAfterReplay = Number(card.querySelector(".diagram-seek").value);
+  assert(seekAfterReplay < 150, `播放中点击「从头播放」正确回到起点（seek=${seekAfterReplay}）`);
 
-  // 5. 点开「微调」行内对话框并输入修改指令
+  const stepCount = card.querySelector(".diagram-step-count");
+  assert(stepCount && stepCount.textContent.includes("1/2"), "多步图解显示当前步数 1/2");
+  card.querySelector('button[aria-label="下一步"]').click();
+  await wait(60);
+  assert(stepCount.textContent.includes("2/2"), "点击「下一步」跳转到第 2 步并暂停");
+  card.querySelector('button[aria-label="上一步"]').click();
+  await wait(60);
+  assert(stepCount.textContent.includes("1/2"), "点击「上一步」退回第 1 步");
+
+  // 5. 点开「微调」行内对话框并输入修改指令，验证保留多书 sourceBooks 上下文
   const refineToggle = [...card.querySelectorAll(".diagram-refine-toggle")].find((b) =>
     b.textContent.includes("微调"),
   );
@@ -306,23 +426,67 @@ try {
   card.querySelector(".diagram-refine-send").click();
 
   await waitFor(() => card.textContent.includes("红色标出核心冲突"), "微调后图解未原地刷新");
-  assert(Boolean(diagramCalls[2].existingScript), "微调请求带上了原图解 JSON");
+  assert(
+    Boolean(diagramCalls[2].existingScript) && (diagramCalls[2].books ?? []).length === 2,
+    "多书图解卡微调保留原图解 JSON 及全部 2 本参考书上下文",
+  );
+
+  // 5.1 测试「撤回上一版」与放大播放、复制/保存 PNG
+  const revertBtn = await waitFor(
+    () => [...card.querySelectorAll(".diagram-refine-toggle")].find((b) => b.textContent.includes("撤回")),
+    "微调后未显示「撤回」按钮",
+  );
+  revertBtn.click();
+  await waitFor(() => !card.textContent.includes("红色标出核心冲突"), "点击撤回未恢复上一版图解");
+  assert(true, "微调后支持一键「撤回」恢复上一版图解");
+
+  card.querySelector('button[aria-label="复制高清图片"]').click();
+  await waitFor(() => copiedPngs.length === 1 && copiedPngs[0].startsWith("data:image/png"), "复制高清 PNG 失败");
+  card.querySelector('button[aria-label="保存 PNG 图片"]').click();
+  await waitFor(() => savedPngs.length === 1, "保存 PNG 失败");
+  assert(true, "图解卡支持一键复制和保存 2x 高清 PNG");
+
+  card.querySelector('button[aria-label="放大播放"]').click();
+  const lightbox = await waitFor(() => document.querySelector(".diagram-lightbox-panel"), "放大播放弹窗未打开");
+  assert(Boolean(lightbox.querySelector("canvas.diagram-canvas")), "放大播放弹窗正常渲染高清画布");
+  lightbox.querySelector('button[title="关闭（Esc）"]').click();
+  await waitFor(() => !document.querySelector(".diagram-lightbox-panel"), "放大播放弹窗未关闭");
+
+  // 5.2 测试浮层流式进度提示 + 点击「停止」调用 Ai.Cancel
+  toolBtn.click();
+  await wait(60);
+  const ta = panel.querySelector(".imagegen-prompt");
+  const taSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+  taSetter.call(ta, "这是一个慢请求用于测试停止");
+  ta.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(40);
+  [...panel.querySelectorAll("button")].find((b) => b.textContent.includes("画到画布")).click();
+  await waitFor(() => panel.textContent.includes("正在绘制第 1 步"), "未显示流式步骤进度文案");
+  const stopBtn = await waitFor(
+    () => [...panel.querySelectorAll("button")].find((b) => b.textContent.includes("停止")),
+    "生成中未显示停止按钮",
+  );
+  stopBtn.click();
+  await waitFor(() => cancelledTurns.length === 1, "点击停止未调用 Ai.Cancel");
+  assert(true, "流式进度实时提示，点击「停止」正确取消后端请求");
+  toolBtn.click();
+  await wait(50);
 
   // 6. 点击图解卡上的「拆成卡片」，验证拆出真实可编辑 TextNode + 带标签连线，并可一键撤销
   const explodeBtn = [...card.querySelectorAll(".diagram-refine-toggle")].find((b) =>
     b.textContent.includes("拆成卡片"),
   );
   explodeBtn.click();
-  await waitFor(() => document.querySelectorAll(".text-card").length === 3, "拆成卡片后未铺出 3 张真实文字卡");
+  await waitFor(() => document.querySelectorAll(".text-card").length === 5, "拆成卡片后未在原有 2 张基础上铺出 3 张真实文字卡");
   const undoBar = await waitFor(() => document.querySelector(".graph-undo-bar"), "未显示一键撤销栏");
   assert(undoBar.textContent.includes("3 张可编辑卡片"), "拆成卡片并弹出撤销提示");
 
-  // 撤销本次铺图，确认 3 张卡被干净撤回
+  // 撤销本次铺图，确认 3 张新卡被干净撤回，原有 2 张种子卡不受影响
   undoBar.querySelector(".graph-undo-btn").click();
-  await waitFor(() => document.querySelectorAll(".text-card").length === 0, "撤销后卡片未被撤回");
-  assert(true, "一键撤销干净撤回刚才铺出的卡片");
+  await waitFor(() => document.querySelectorAll(".text-card").length === 2, "撤销后卡片未恢复到原有 2 张");
+  assert(true, "一键撤销干净撤回刚才铺出的卡片且保留原有卡片");
 
-  // 7. 再次通过轻量浮层的「铺成卡片网」模式一步直接铺出真实卡片网
+  // 7. 再次通过轻量浮层的「铺成卡片网」模式一步直接铺出真实卡片网并自动回连原卡
   toolBtn.click();
   await wait(80);
   const boardModeBtn = [...panel.querySelectorAll('[role="radio"]')].find((b) =>
@@ -330,11 +494,11 @@ try {
   );
   boardModeBtn.click();
   await wait(40);
-  chip.click();
+  panel.querySelector(".diagramgen-chip").click();
   await wait(40);
   const layBtn = [...panel.querySelectorAll("button")].find((b) => b.textContent.includes("铺到画布"));
   layBtn.click();
-  await waitFor(() => document.querySelectorAll(".text-card").length === 3, "「铺成卡片网」模式未铺出 3 张卡片");
+  await waitFor(() => document.querySelectorAll(".text-card").length === 5, "「铺成卡片网」模式未铺出 3 张卡片");
   await waitFor(() => document.body.textContent.includes("揭示"), "带标签箭头未渲染到画布");
   assert(true, "轻量浮层「铺成卡片网」模式直接铺出真实可编辑卡片与带标签连线");
 
@@ -350,9 +514,20 @@ try {
 
   await waitFor(() => document.querySelector(".explain-diagram-preview canvas"), "气泡内图解预览未出现");
   await waitFor(() => document.querySelectorAll(".diagram-card").length === 2, "气泡画图未同步落成书桌第二张图解卡");
-  assert(true, "ExplainPopover「画成图解」气泡预览播放并同步落到书桌");
 
-  // 等待防抖落盘并确认画布序列化保留了 diagram 节点与带标签连线
+  // 再次点「重画图解」，确认原地替换书桌上同一张图解卡而不是再多一张
+  const redrawBtn = await waitFor(() => {
+    const pop = document.querySelector(".explain-popover");
+    return [...pop.querySelectorAll("button")].find((b) => b.textContent.includes("重画图解") && !b.disabled);
+  }, "未切换到「重画图解」按钮");
+  redrawBtn.click();
+  await wait(250);
+  assert(
+    document.querySelectorAll(".diagram-card").length === 2,
+    "ExplainPopover 连续点「重画图解」原地替换画布卡，不产生重复卡片",
+  );
+
+  // 等待防抖落盘并确认画布序列化保留了 diagram 节点、带标签连线以及回连原卡的溯源虚线
   const savedBoard = await waitFor(() => {
     const b = boards.get("board-1");
     if (!b) return null;
@@ -360,7 +535,7 @@ try {
     const es = JSON.parse(b.edgesJson);
     if (
       ns.filter((n) => n.type === "diagram").length === 2 &&
-      ns.filter((n) => n.type === "text").length === 3 &&
+      ns.filter((n) => n.type === "text").length === 5 &&
       es.some((e) => e.label === "揭示")
     ) {
       return { ns, es };
@@ -369,12 +544,17 @@ try {
   }, "画布自动保存未在预期内完成持久化");
   assert(
     savedBoard.ns.filter((n) => n.type === "diagram").length === 2 &&
-      savedBoard.ns.filter((n) => n.type === "text").length === 3,
-    "画布自动保存完整持久化了图解卡与铺出的 3 张真实文字卡",
+      savedBoard.ns.filter((n) => n.type === "text").length === 5,
+    "画布自动保存完整持久化了图解卡与原卡/铺出卡片",
   );
   assert(
     savedBoard.es.some((e) => e.label === "揭示") && savedBoard.es.some((e) => e.label === "驱动"),
     "画布自动保存保留了带文字标签的连线",
+  );
+  assert(
+    savedBoard.es.some((e) => e.source === "seed-card-1") &&
+      savedBoard.es.some((e) => e.source === "seed-card-2"),
+    "图解与铺出卡片自动回连到了原始跨书摘录卡",
   );
 
   resultsEl.textContent = `ALL PASS (${log.length})\n${log.join("\n")}`;

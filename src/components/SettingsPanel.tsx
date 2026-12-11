@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { Image as ImageIcon, KeyRound, Plug, X } from "lucide-react";
-import { Ai, Images, type ImageStatus } from "../mygo";
+import { Database, Download, ExternalLink, Image as ImageIcon, KeyRound, Plug, RefreshCw, Trash2, X } from "lucide-react";
+import { Ai, Images, Library, type BackupInfo, type ImageStatus, type UpdateCheckResult } from "../mygo";
 
 interface Props {
   open: boolean;
@@ -16,6 +16,22 @@ const IMAGE_MODEL_PRESETS = [
 function errorText(err: unknown): string {
   if (err instanceof Error) return err.message;
   return String(err);
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatBackupTime(unixSeconds: number): string {
+  if (!unixSeconds) return "";
+  return new Date(unixSeconds * 1000).toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 interface AgentCandidate {
@@ -92,6 +108,12 @@ export default function SettingsPanel({ open, onClose }: Props) {
   const [openAIBase, setOpenAIBase] = useState("");
   const [openAIKeyInput, setOpenAIKeyInput] = useState("");
   const [hasOpenAIKey, setHasOpenAIKey] = useState(false);
+  const [backups, setBackups] = useState<BackupInfo[]>([]);
+  const [maintBusy, setMaintBusy] = useState(false);
+  const [maintNotice, setMaintNotice] = useState("");
+  const [maintError, setMaintError] = useState("");
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -133,6 +155,14 @@ export default function SettingsPanel({ open, onClose }: Props) {
     }
   }, []);
 
+  const refreshBackups = useCallback(async () => {
+    try {
+      setBackups(await Library.listBackups());
+    } catch (err) {
+      setMaintError(`读取备份列表失败：${errorText(err)}`);
+    }
+  }, []);
+
   useEffect(() => {
     if (!open) return;
     setKeyInput("");
@@ -142,10 +172,80 @@ export default function SettingsPanel({ open, onClose }: Props) {
     setError("");
     setImgNotice("");
     setImgError("");
+    setMaintNotice("");
+    setMaintError("");
+    setUpdateInfo(null);
     void refresh();
     void refreshAgents();
     void refreshImages();
-  }, [open, refresh, refreshAgents, refreshImages]);
+    void refreshBackups();
+  }, [open, refresh, refreshAgents, refreshImages, refreshBackups]);
+
+  const backupNow = async () => {
+    setMaintBusy(true);
+    setMaintNotice("");
+    setMaintError("");
+    try {
+      const info = await Library.backupNow();
+      await refreshBackups();
+      setMaintNotice(`已创建快照 ${info.name}（${formatBytes(info.size)}）。`);
+    } catch (err) {
+      setMaintError(`备份失败：${errorText(err)}`);
+    } finally {
+      setMaintBusy(false);
+    }
+  };
+
+  const exportBackup = async (name: string) => {
+    setMaintBusy(true);
+    setMaintNotice("");
+    setMaintError("");
+    try {
+      const res = await Library.exportBackup(name);
+      if (!res.cancelled) {
+        setMaintNotice("已导出数据库备份。");
+      }
+    } catch (err) {
+      setMaintError(`导出失败：${errorText(err)}`);
+    } finally {
+      setMaintBusy(false);
+    }
+  };
+
+  const checkUpdate = async () => {
+    setCheckingUpdate(true);
+    setMaintNotice("");
+    setMaintError("");
+    try {
+      const res = await Library.checkUpdate();
+      setUpdateInfo(res);
+      if (!res.hasUpdate) {
+        setMaintNotice(`当前已是最新版本（v${res.currentVersion}）。`);
+      }
+    } catch (err) {
+      setMaintError(`检查更新失败：${errorText(err)}`);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const cleanupOrphanImages = async () => {
+    setMaintBusy(true);
+    setMaintNotice("");
+    setMaintError("");
+    try {
+      const res = await Library.cleanupOrphanImages();
+      if (res.removed === 0) {
+        setMaintNotice("没有需要清理的未使用图片。");
+      } else {
+        setMaintNotice(`已清理 ${res.removed} 张未使用的图片，释放 ${formatBytes(res.freedBytes)}。`);
+      }
+    } catch (err) {
+      setMaintError(`清理失败：${errorText(err)}`);
+    } finally {
+      setMaintBusy(false);
+    }
+  };
 
   const save = async () => {
     setBusy(true);
@@ -725,6 +825,91 @@ export default function SettingsPanel({ open, onClose }: Props) {
               关闭「允许后续章节」时，发给模型的是本章从开头到当前这一页为止的文字，外加选中的内容和之前章节里的相关片段，不会带上这一页之后的正文。
               这保证后文不会发出去，不能保证模型不记得名著的情节。
             </p>
+          </section>
+
+          <section className="settings-section">
+            <div className="settings-label">
+              <Database size={14} />
+              <span>数据与维护</span>
+            </div>
+            <p className="settings-hint">
+              每次启动会自动快照数据库并保留最近 5 份。换机或大幅整理前可以手动备份并导出；清理图片只会删除画布和卡片不再引用的文件。
+            </p>
+            <div className="settings-inline-actions">
+              <button className="text-button" onClick={() => void backupNow()} disabled={maintBusy}>
+                立即备份
+              </button>
+              <button className="text-button" onClick={() => void cleanupOrphanImages()} disabled={maintBusy}>
+                <Trash2 size={13} />
+                清理未使用图片
+              </button>
+              <button className="text-button" onClick={() => void checkUpdate()} disabled={checkingUpdate}>
+                <RefreshCw size={13} className={checkingUpdate ? "spin" : ""} />
+                {checkingUpdate ? "检查中…" : "检查更新"}
+              </button>
+            </div>
+            {updateInfo?.hasUpdate ? (
+              <div className="settings-update-card">
+                <div className="settings-update-head">
+                  <strong>发现新版本 v{updateInfo.latestVersion}</strong>
+                  <span>当前 v{updateInfo.currentVersion}</span>
+                </div>
+                {updateInfo.releaseNotes ? (
+                  <p className="settings-update-notes">{updateInfo.releaseNotes}</p>
+                ) : null}
+                <div className="settings-inline-actions">
+                  {/^https:\/\//i.test(updateInfo.releaseUrl) ? (
+                    <a
+                      className="text-button"
+                      href={updateInfo.releaseUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <ExternalLink size={13} />
+                      打开下载页
+                    </a>
+                  ) : null}
+                  <button
+                    className="text-button"
+                    onClick={() => {
+                      void navigator.clipboard
+                        ?.writeText(updateInfo.releaseUrl)
+                        .then(() => setMaintNotice("已复制发布页链接。"))
+                        .catch(() => {});
+                    }}
+                  >
+                    复制链接
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {backups.length > 0 ? (
+              <div className="settings-backup-list">
+                {backups.map((b) => (
+                  <div key={b.name} className="settings-backup-row">
+                    <div className="settings-backup-meta">
+                      <span className="settings-backup-name">{b.name}</span>
+                      <span className="settings-backup-sub">
+                        {formatBackupTime(b.modTime)} · {formatBytes(b.size)}
+                      </span>
+                    </div>
+                    <button
+                      className="text-button"
+                      onClick={() => void exportBackup(b.name)}
+                      disabled={maintBusy}
+                      title="导出这份 .db 快照"
+                    >
+                      <Download size={13} />
+                      导出
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="settings-hint">还没有启动备份记录。</p>
+            )}
+            {maintNotice ? <div className="settings-notice">{maintNotice}</div> : null}
+            {maintError ? <div className="settings-notice is-error">{maintError}</div> : null}
           </section>
 
           {notice ? <div className="settings-notice">{notice}</div> : null}

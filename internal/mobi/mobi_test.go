@@ -1,10 +1,8 @@
-package main
+package mobi
 
 import (
 	"bytes"
 	"encoding/binary"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -315,36 +313,36 @@ func TestConvertMobi7Fixture(t *testing.T) {
 	records := [][]byte{rec0, textRecord, fakePNG}
 	data := buildTestPDB(records)
 
-	book, err := convertMobiData(data)
+	book, err := ConvertData(data)
 	if err != nil {
 		t.Fatalf("转换失败：%v", err)
 	}
-	if book.title != "合成 MOBI 书" {
-		t.Errorf("书名 = %q", book.title)
+	if book.Title != "合成 MOBI 书" {
+		t.Errorf("书名 = %q", book.Title)
 	}
-	if book.author == nil || *book.author != "刘慈欣" {
-		t.Errorf("作者 = %v", book.author)
+	if book.Author == nil || *book.Author != "刘慈欣" {
+		t.Errorf("作者 = %v", book.Author)
 	}
-	if book.language == nil || *book.language != "zh" {
-		t.Errorf("语言 = %v", book.language)
+	if book.Language == nil || *book.Language != "zh" {
+		t.Errorf("语言 = %v", book.Language)
 	}
-	if len(book.chapters) != 3 {
-		t.Fatalf("章节数 = %d, want 3", len(book.chapters))
+	if len(book.Chapters) != 3 {
+		t.Fatalf("章节数 = %d, want 3", len(book.Chapters))
 	}
-	if img, ok := book.images[0]; !ok || img.ext != "png" {
-		t.Fatalf("封面图资源缺失：%v", book.images)
+	if img, ok := book.Images[0]; !ok || img.Ext != "png" {
+		t.Fatalf("封面图资源缺失：%v", book.Images)
 	}
-	if !strings.Contains(book.chapters[1], `src="images/000001.png"`) {
-		t.Errorf("recindex 未替换：%s", book.chapters[1])
+	if !strings.Contains(book.Chapters[1], `src="images/000001.png"`) {
+		t.Errorf("recindex 未替换：%s", book.Chapters[1])
 	}
-	if !strings.Contains(book.chapters[2], `href="chap0002.html"`) {
-		t.Errorf("filepos 未映射到第二章：%s", book.chapters[2])
+	if !strings.Contains(book.Chapters[2], `href="chap0002.html"`) {
+		t.Errorf("filepos 未映射到第二章：%s", book.Chapters[2])
 	}
 	// 打包时剥除 head（含 guide）。
-	if body := cleanChapterBody(book.chapters[0]); strings.Contains(body, "guide") {
+	if body := cleanChapterBody(book.Chapters[0]); strings.Contains(body, "guide") {
 		t.Errorf("guide 未剥除：%s", body)
 	}
-	if book.cover == nil {
+	if book.Cover == nil {
 		t.Error("封面缺失")
 	}
 }
@@ -486,30 +484,30 @@ func TestConvertKF8Fixture(t *testing.T) {
 	// record0 里的索引号：skelIdx=5（records[5] 主头），fragIdx=7。
 	data := buildTestPDB(records)
 
-	book, err := convertMobiData(data)
+	book, err := ConvertData(data)
 	if err != nil {
 		t.Fatalf("转换失败：%v", err)
 	}
-	if book.title != "合成 KF8 书" {
-		t.Errorf("书名 = %q", book.title)
+	if book.Title != "合成 KF8 书" {
+		t.Errorf("书名 = %q", book.Title)
 	}
-	if len(book.chapters) != 2 {
-		t.Fatalf("章节数 = %d, want 2：%q", len(book.chapters), book.chapters)
+	if len(book.Chapters) != 2 {
+		t.Fatalf("章节数 = %d, want 2：%q", len(book.Chapters), book.Chapters)
 	}
 	// 碎片要拼回章 A。
-	if !strings.Contains(book.chapters[0], "碎片正文内容") {
-		t.Errorf("碎片未拼回章 A：%s", book.chapters[0])
+	if !strings.Contains(book.Chapters[0], "碎片正文内容") {
+		t.Errorf("碎片未拼回章 A：%s", book.Chapters[0])
 	}
 	// 章 B 不含碎片内容。
-	if strings.Contains(book.chapters[1], "碎片正文内容") {
-		t.Errorf("碎片泄漏到章 B：%s", book.chapters[1])
+	if strings.Contains(book.Chapters[1], "碎片正文内容") {
+		t.Errorf("碎片泄漏到章 B：%s", book.Chapters[1])
 	}
 	// CSS flow 段被提取。
-	if css, ok := book.css[1]; !ok || css != "body { color: red; }" {
-		t.Errorf("CSS flow 段缺失：%v", book.css)
+	if css, ok := book.CSS[1]; !ok || css != "body { color: red; }" {
+		t.Errorf("CSS flow 段缺失：%v", book.CSS)
 	}
-	if len(book.images) < 1 {
-		t.Errorf("图片资源缺失：%v", book.images)
+	if len(book.Images) < 1 {
+		t.Errorf("图片资源缺失：%v", book.Images)
 	}
 }
 
@@ -542,69 +540,14 @@ func TestConvertMobiRejectsDRM(t *testing.T) {
 		fullName:    "加密书",
 	})
 	data := buildTestPDB([][]byte{rec0, []byte("<p>x</p>")})
-	if _, err := convertMobiData(data); err != errEncrypted {
-		t.Fatalf("期望 errEncrypted，得到 %v", err)
+	if _, err := ConvertData(data); err != ErrEncrypted {
+		t.Fatalf("期望 ErrEncrypted，得到 %v", err)
 	}
 }
 
 func TestConvertMobiRejectsGarbage(t *testing.T) {
-	if _, err := convertMobiData([]byte("not a pdb file at all")); err != errBadMobi {
-		t.Fatalf("期望 errBadMobi，得到 %v", err)
+	if _, err := ConvertData([]byte("not a pdb file at all")); err != ErrBadMobi {
+		t.Fatalf("期望 ErrBadMobi，得到 %v", err)
 	}
 }
 
-// importOne 全链路：mobi 文件 → book 记录，book.epub 可被 parseEpub 读回。
-func TestImportOneMobiEndToEnd(t *testing.T) {
-	html := "<html><head></head><body><p>唯一一章</p><mbp:pagebreak/><p>另一章</p></body></html>"
-	rec0 := buildTestRecord0(struct {
-		compression uint32
-		textLen     int
-		recCount    int
-		encryption  uint32
-		version     uint32
-		encoding    uint32
-		firstImage  uint32
-		fullName    string
-		exth        []byte
-		extraFlags  uint16
-		fdstIdx     uint32
-		fdstCount   uint32
-		skelIdx     uint32
-		fragIdx     uint32
-	}{
-		compression: 1,
-		textLen:     len(html),
-		recCount:    1,
-		encoding:    65001,
-		version:     6,
-		fullName:    "端到端书",
-	})
-	data := buildTestPDB([][]byte{rec0, []byte(html)})
-	dir := t.TempDir()
-	path := filepath.Join(dir, "sample.mobi")
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// saveParsedBook 依赖 booksDir 全局；这里只验证转换和解析，不落库。
-	epubBytes, err := convertMobiFile(path)
-	if err != nil {
-		t.Fatalf("convertMobiFile 失败：%v", err)
-	}
-	epubPath := filepath.Join(dir, "converted.epub")
-	if err := os.WriteFile(epubPath, epubBytes, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	parsed, err := parseEpub(epubPath)
-	if err != nil {
-		t.Fatalf("parseEpub 失败：%v", err)
-	}
-	if parsed.Title != "端到端书" {
-		t.Errorf("parseEpub 书名 = %q", parsed.Title)
-	}
-	if len(parsed.Chapters) != 2 {
-		t.Fatalf("parseEpub 章节数 = %d, want 2", len(parsed.Chapters))
-	}
-	if !strings.Contains(parsed.Chapters[0].Text, "唯一一章") {
-		t.Errorf("章节文本缺失：%q", parsed.Chapters[0].Text)
-	}
-}

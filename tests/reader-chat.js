@@ -43,6 +43,9 @@ window.mygo = {
     switch (method) {
       case "Library.EpubURL": return url;
       case "Notes.ListHighlights": return [];
+      case "Reading.ListProgress":
+      case "Reading.ListBookmarks":
+      case "Library.ListBackups": return [];
       case "Characters.List": return [character];
       case "Ai.WarmUp":
       case "Ai.Cancel": return;

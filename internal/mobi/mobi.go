@@ -1,4 +1,4 @@
-package main
+package mobi
 
 // MOBI / AZW3 导入：把 MOBI 容器（mobi6、KF8/azw3、mobi6+KF8 混合）转成
 // EPUB 字节流，之后走 parseEpub / saveParsedBook 的既有链路，阅读、划线、
@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"regexp"
 	"sort"
@@ -30,7 +31,10 @@ import (
 	"unicode/utf8"
 )
 
-var errBadMobi = errors.New("bad mobi")
+var (
+	ErrBadMobi   = errors.New("bad mobi")
+	ErrEncrypted = errors.New("encrypted")
+)
 
 // ---------------------------------------------------------------------------
 // PDB 容器与 Record 0
@@ -41,11 +45,11 @@ type mobiPdb struct {
 
 func readMobiPdb(data []byte) (*mobiPdb, error) {
 	if len(data) < 80 || string(data[60:68]) != "BOOKMOBI" {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	count := int(be16(data[76:]))
 	if count == 0 || 78+count*8 > len(data) {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	offsets := make([]int64, count+1)
 	for i := 0; i < count; i++ {
@@ -56,7 +60,7 @@ func readMobiPdb(data []byte) (*mobiPdb, error) {
 	for i := 0; i < count; i++ {
 		start, end := offsets[i], offsets[i+1]
 		if start < 0 || end > int64(len(data)) || start >= end {
-			return nil, errBadMobi
+			return nil, ErrBadMobi
 		}
 		records[i] = data[start:end]
 	}
@@ -89,7 +93,7 @@ const mobiFdstNone = 0xFFFFFFFF
 
 func parseMobiRecord0(rec []byte) (*mobiHeader, error) {
 	if len(rec) < 16 {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	h := &mobiHeader{fdstIdx: mobiFdstNone, skelIdx: mobiFdstNone, fragIdx: mobiFdstNone, ncxIdx: mobiFdstNone}
 	h.compression = uint32(be16(rec[0:]))
@@ -100,7 +104,7 @@ func parseMobiRecord0(rec []byte) (*mobiHeader, error) {
 	switch h.compression {
 	case 1, 2, 17480:
 	default:
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	if len(rec) < 24 || string(rec[16:20]) != "MOBI" {
 		// 老的 PalmDOC 文件没有 MOBI 头，仍然可以读正文。
@@ -108,7 +112,7 @@ func parseMobiRecord0(rec []byte) (*mobiHeader, error) {
 	}
 	hdrLen := be32(rec[20:])
 	if hdrLen < 8 || int(hdrLen)+16 > len(rec) {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	h.version = be32(rec[36:])
 	h.encoding = be32(rec[28:])
@@ -303,17 +307,17 @@ type mobiHuff struct {
 
 func parseHuffCdic(records [][]byte, huffIdx, huffCnt uint32) (*mobiHuff, error) {
 	if huffIdx == 0 || int(huffIdx) >= len(records) || huffCnt < 2 || int(huffIdx+huffCnt) > len(records) {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	h := &mobiHuff{}
 	huff := records[huffIdx]
 	if len(huff) < 24 || string(huff[0:4]) != "HUFF" || be32(huff[4:]) < 24 {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	data1 := be32(huff[8:])
 	data2 := be32(huff[12:])
 	if int(data1)+256*4 > len(huff) || int(data2)+32*8 > len(huff) {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	for i := 0; i < 256; i++ {
 		h.table1[i] = be32(huff[int(data1)+i*4:])
@@ -329,22 +333,22 @@ func parseHuffCdic(records [][]byte, huffIdx, huffCnt uint32) (*mobiHuff, error)
 	for n := uint32(1); n < huffCnt; n++ {
 		cdic := records[huffIdx+n]
 		if len(cdic) < 20 || string(cdic[0:4]) != "CDIC" || be32(cdic[4:]) < 16 {
-			return nil, errBadMobi
+			return nil, ErrBadMobi
 		}
 		indexCount := be32(cdic[8:])
 		codeLen := be32(cdic[12:])
 		if codeLen == 0 || codeLen > 32 {
-			return nil, errBadMobi
+			return nil, ErrBadMobi
 		}
 		if h.dictLen == 0 {
 			h.dictLen = codeLen
 			h.count = indexCount
 			if indexCount == 0 || int(indexCount) > 1<<20 {
-				return nil, errBadMobi
+				return nil, ErrBadMobi
 			}
 			h.offsets = make([]uint32, indexCount)
 		} else if h.dictLen != codeLen || h.count != indexCount {
-			return nil, errBadMobi
+			return nil, ErrBadMobi
 		}
 		// 这条 CDIC 覆盖 2^codeLen 个符号入口。
 		begin := int(n-1) << codeLen
@@ -354,18 +358,18 @@ func parseHuffCdic(records [][]byte, huffIdx, huffCnt uint32) (*mobiHuff, error)
 		}
 		for i := begin; i < end; i++ {
 			if 16+(i-begin)*2+2 > len(cdic) {
-				return nil, errBadMobi
+				return nil, ErrBadMobi
 			}
 			off := be16(cdic[16+(i-begin)*2:])
 			if int(off)+2 > len(cdic)-16 {
-				return nil, errBadMobi
+				return nil, ErrBadMobi
 			}
 			h.offsets[i] = uint32(off)
 		}
 		h.symbols = append(h.symbols, cdic[16:])
 	}
 	if len(h.symbols) == 0 {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	return h, nil
 }
@@ -403,7 +407,7 @@ func (h *mobiHuff) decompress(src []byte) ([]byte, error) {
 			for code < h.mincode[codeLength] {
 				codeLength++
 				if codeLength >= 33 {
-					return nil, errBadMobi
+					return nil, ErrBadMobi
 				}
 			}
 			maxcode = h.maxcode[codeLength]
@@ -415,23 +419,23 @@ func (h *mobiHuff) decompress(src []byte) ([]byte, error) {
 		}
 		index := (maxcode - code) >> (32 - codeLength)
 		if index >= h.count {
-			return nil, errBadMobi
+			return nil, ErrBadMobi
 		}
 		cdic := index >> h.dictLen
 		if int(cdic) >= len(h.symbols) {
-			return nil, errBadMobi
+			return nil, ErrBadMobi
 		}
 		dict := h.symbols[cdic]
 		off := int(h.offsets[index])
 		if off+2 > len(dict) {
-			return nil, errBadMobi
+			return nil, ErrBadMobi
 		}
 		symLen := int(be16(dict[off:]))
 		isPlain := symLen>>15 != 0
 		symLen &= 0x7fff
 		off += 2
 		if off+symLen > len(dict) {
-			return nil, errBadMobi
+			return nil, ErrBadMobi
 		}
 		if isPlain {
 			out = append(out, dict[off:off+symLen]...)
@@ -486,7 +490,7 @@ func mobiDecompressText(records [][]byte, h *mobiHeader, kf8offset int, hc *mobi
 		count = len(records) - 1 - kf8offset
 	}
 	if count <= 0 {
-		return "", errBadMobi
+		return "", ErrBadMobi
 	}
 	var buf bytes.Buffer
 	for i := 1; i <= count; i++ {
@@ -503,7 +507,7 @@ func mobiDecompressText(records [][]byte, h *mobiHeader, kf8offset int, hc *mobi
 			decoded = palmDocDecompress(rec)
 		case 17480:
 			if hc == nil {
-				return "", errBadMobi
+				return "", ErrBadMobi
 			}
 			out, err := hc.decompress(rec)
 			if err != nil {
@@ -559,11 +563,11 @@ type mobiTagSpec struct {
 // parseIndx 解析一个 INDX 组（主记录 + 条目记录 + CTOC）。
 func parseIndx(records [][]byte, idx int) ([]mobiIndxEntry, map[int]string, error) {
 	if idx <= 0 || idx >= len(records) {
-		return nil, nil, errBadMobi
+		return nil, nil, ErrBadMobi
 	}
 	head := records[idx]
 	if len(head) < 56 || string(head[0:4]) != "INDX" {
-		return nil, nil, errBadMobi
+		return nil, nil, ErrBadMobi
 	}
 	hdrLen := be32(head[4:])
 	// INDX 头字段顺序：len, nul1, type, gen, start, count, code, ..., nctoc。
@@ -572,7 +576,7 @@ func parseIndx(records [][]byte, idx int) ([]mobiIndxEntry, map[int]string, erro
 	nctoc := be32(head[52:])
 	if encCode == 0xFDEA {
 		// 字典类索引用特殊编码，本书不支持。
-		return nil, nil, errBadMobi
+		return nil, nil, ErrBadMobi
 	}
 	controlBytes := 0
 	var tags []mobiTagSpec
@@ -744,15 +748,15 @@ func bitsCount(v uint32) int {
 
 func parseFdst(records [][]byte, idx int) ([][2]uint32, error) {
 	if idx <= 0 || idx >= len(records) {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	rec := records[idx]
 	if len(rec) < 16 || string(rec[0:4]) != "FDST" {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	count := int(be32(rec[8:]))
 	if count == 0 || 12+count*8 > len(rec) {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	table := make([][2]uint32, count)
 	for i := 0; i < count; i++ {
@@ -768,15 +772,15 @@ func parseFdst(records [][]byte, idx int) ([][2]uint32, error) {
 // rebuildKF8Parts 按 skeleton 和 fragment 索引把碎片化的正文拼回章节 HTML。
 func rebuildKF8Parts(text []byte, records [][]byte, h *mobiHeader, kf8offset int) ([][]byte, error) {
 	if h.skelIdx == mobiFdstNone || h.fragIdx == mobiFdstNone {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	skelEntries, _, err := parseIndx(records, int(h.skelIdx)+kf8offset)
 	if err != nil || len(skelEntries) == 0 {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	fragEntries, _, err := parseIndx(records, int(h.fragIdx)+kf8offset)
 	if err != nil {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	// 正文区间由 FDST 第 0 段给出。
 	bodyStart, bodyEnd := 0, len(text)
@@ -810,7 +814,7 @@ func rebuildKF8Parts(text []byte, records [][]byte, h *mobiHeader, kf8offset int
 	if len(parts) > 0 {
 		return parts, nil
 	}
-	return nil, errBadMobi
+	return nil, ErrBadMobi
 }
 
 // kf8PartsLookSound 校验重建出的每个 part 是否是完整文档：完整 part 以
@@ -910,7 +914,7 @@ func kf8FixInsertBoundary(skeleton []byte, ins int) int {
 // [锚点i, </html>i) + 连续正文块 [骨架尾i, 锚点i+1) 按 label 插回。
 func rebuildKF8Aligned(body []byte, skelEntries, fragEntries []mobiIndxEntry) ([][]byte, error) {
 	if len(skelEntries) == 0 || len(fragEntries) < len(skelEntries) {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	var anchors []int
 	for off := 0; ; {
@@ -922,7 +926,7 @@ func rebuildKF8Aligned(body []byte, skelEntries, fragEntries []mobiIndxEntry) ([
 		off += p + 5
 	}
 	if len(anchors) != len(skelEntries) {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	var htmls []int
 	for off := 0; ; {
@@ -934,7 +938,7 @@ func rebuildKF8Aligned(body []byte, skelEntries, fragEntries []mobiIndxEntry) ([
 		off += p + 7
 	}
 	if len(htmls) != len(skelEntries) {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	var parts [][]byte
 	fragPtr := 0
@@ -952,7 +956,7 @@ func rebuildKF8Aligned(body []byte, skelEntries, fragEntries []mobiIndxEntry) ([
 			contentEnd = anchors[i+1]
 		}
 		if he > contentEnd {
-			return nil, errBadMobi
+			return nil, ErrBadMobi
 		}
 		tableStart := 0
 		if posLen := indxTag(&skel, 6); len(posLen) >= 2 {
@@ -995,7 +999,7 @@ func rebuildKF8Aligned(body []byte, skelEntries, fragEntries []mobiIndxEntry) ([
 		parts = append(parts, skeleton)
 	}
 	if len(parts) == 0 {
-		return nil, errBadMobi
+		return nil, ErrBadMobi
 	}
 	return parts, nil
 }
@@ -1028,7 +1032,7 @@ func splitKF7Chapters(text string) ([]string, []int) {
 	prevStart := 0
 	for i := 0; i+1 < len(cuts); i += 2 {
 		seg := text[prev:cuts[i]]
-		if strings.TrimSpace(htmlToText(seg)) != "" {
+		if strings.TrimSpace(stripHTMLText(seg)) != "" {
 			chapters = append(chapters, seg)
 			offsets = append(offsets, prevStart)
 		} else if len(offsets) > 0 {
@@ -1038,7 +1042,7 @@ func splitKF7Chapters(text string) ([]string, []int) {
 		prev = cuts[i+1]
 		prevStart = cuts[i+1]
 	}
-	if tail := text[prev:]; strings.TrimSpace(htmlToText(tail)) != "" {
+	if tail := text[prev:]; strings.TrimSpace(stripHTMLText(tail)) != "" {
 		chapters = append(chapters, tail)
 		offsets = append(offsets, prevStart)
 	} else if len(offsets) > 0 {
@@ -1090,7 +1094,7 @@ func splitByHeadingParagraphs(text string) ([]string, []int, bool) {
 	prevStart := 0
 	for _, start := range keep {
 		seg := text[prev:start]
-		if strings.TrimSpace(htmlToText(seg)) != "" || len(chapters) == 0 {
+		if strings.TrimSpace(stripHTMLText(seg)) != "" || len(chapters) == 0 {
 			chapters = append(chapters, seg)
 			offsets = append(offsets, prevStart)
 		} else if len(offsets) > 0 {
@@ -1099,7 +1103,7 @@ func splitByHeadingParagraphs(text string) ([]string, []int, bool) {
 		prev = start
 		prevStart = start
 	}
-	if tail := text[prev:]; strings.TrimSpace(htmlToText(tail)) != "" || len(chapters) == 0 {
+	if tail := text[prev:]; strings.TrimSpace(stripHTMLText(tail)) != "" || len(chapters) == 0 {
 		chapters = append(chapters, tail)
 		offsets = append(offsets, prevStart)
 	} else if len(offsets) > 0 {
@@ -1110,6 +1114,20 @@ func splitByHeadingParagraphs(text string) ([]string, []int, bool) {
 
 // ---------------------------------------------------------------------------
 // 资源与封面
+
+
+var (
+	reSkipBlock = regexp.MustCompile(`(?is)<(head|script|style)\b[^>]*>.*?</(head|script|style)>`)
+	reBlockTag  = regexp.MustCompile(`(?i)</?(p|div|br|li|tr|h[1-6]|blockquote|section|article)\b[^>]*>`)
+	reAnyTag    = regexp.MustCompile(`<[^>]*>`)
+)
+
+func stripHTMLText(src string) string {
+	s := reSkipBlock.ReplaceAllString(src, "")
+	s = reBlockTag.ReplaceAllString(s, "\n")
+	s = reAnyTag.ReplaceAllString(s, "")
+	return html.UnescapeString(s)
+}
 
 func detectImageExt(data []byte) string {
 	switch {
@@ -1128,30 +1146,30 @@ func detectImageExt(data []byte) string {
 // ---------------------------------------------------------------------------
 // 转换主流程
 
-type mobiImage struct {
-	ext  string
-	data []byte
+type Image struct {
+	Ext  string
+	Data []byte
 }
 
-type mobiBook struct {
-	title    string
-	author   *string
-	language *string
-	cover    []byte
-	coverExt string
-	chapters []string // 章节原始 HTML（尚未包装）
-	titles   []string // 章节标题（空串表示用默认）
-	images   map[uint32]mobiImage
-	// css 是 FDST 附加 flow 段里的样式表，键为 flow 段号
+type Book struct {
+	Title    string
+	Author   *string
+	Language *string
+	Cover    []byte
+	CoverExt string
+	Chapters []string // 章节原始 HTML（尚未包装）
+	Titles   []string // 章节标题（空串表示用默认）
+	Images   map[uint32]Image
+	// CSS 是 FDST 附加 flow 段里的样式表，键为 flow 段号
 	// （kindle:flowstyle="N" 引用段 N）。
-	css map[int]string
+	CSS map[int]string
 	// kf7Offsets 是每章在解压全文里的字节起点（mobi6 用，filepos 映射）；
 	// KF8 时为 nil。
 	kf7Offsets []int
 	kf7Text    string
 }
 
-func convertMobiData(data []byte) (*mobiBook, error) {
+func ConvertData(data []byte) (*Book, error) {
 	pdb, err := readMobiPdb(data)
 	if err != nil {
 		return nil, err
@@ -1161,7 +1179,7 @@ func convertMobiData(data []byte) (*mobiBook, error) {
 		return nil, err
 	}
 	if h.encryption != 0 {
-		return nil, errEncrypted
+		return nil, ErrEncrypted
 	}
 
 	// 混合文件（mobi6 + KF8）：EXTH 121 指向 BOUNDARY 记录 + 1。
@@ -1174,7 +1192,7 @@ func convertMobiData(data []byte) (*mobiBook, error) {
 				return nil, err
 			}
 			if h2.encryption != 0 {
-				return nil, errEncrypted
+				return nil, ErrEncrypted
 			}
 			h = h2
 		}
@@ -1192,30 +1210,30 @@ func convertMobiData(data []byte) (*mobiBook, error) {
 		return nil, err
 	}
 
-	book := &mobiBook{images: map[uint32]mobiImage{}, css: map[int]string{}}
+	book := &Book{Images: map[uint32]Image{}, CSS: map[int]string{}}
 
 	// 元数据：书名优先 MOBI header 的 full name，其次 EXTH 503，最后 PDB name。
 	// EXTH / fullName / KF8 fragment 都是文件里的原始字节，可能混着无效
 	// UTF-8 序列（z-lib 的生成工具有这种瑕疵），存库前统一清洗。
-	book.title = sanitizeMobiUTF8(strings.TrimSpace(h.fullName))
-	if book.title == "" {
+	book.Title = sanitizeMobiUTF8(strings.TrimSpace(h.fullName))
+	if book.Title == "" {
 		if t, ok := exthString(h, 503); ok {
-			book.title = sanitizeMobiUTF8(strings.TrimSpace(t))
+			book.Title = sanitizeMobiUTF8(strings.TrimSpace(t))
 		}
 	}
-	if book.title == "" {
-		book.title = sanitizeMobiUTF8(strings.TrimSpace(string(data[0:32])))
+	if book.Title == "" {
+		book.Title = sanitizeMobiUTF8(strings.TrimSpace(string(data[0:32])))
 	}
-	if book.title == "" {
-		book.title = "未命名书籍"
+	if book.Title == "" {
+		book.Title = "未命名书籍"
 	}
 	if a, ok := exthString(h, 100); ok && strings.TrimSpace(a) != "" {
 		author := sanitizeMobiUTF8(strings.TrimSpace(a))
-		book.author = &author
+		book.Author = &author
 	}
 	if lang, ok := exthString(h, 524); ok && strings.TrimSpace(lang) != "" {
 		language := sanitizeMobiUTF8(strings.TrimSpace(lang))
-		book.language = &language
+		book.Language = &language
 	}
 
 	// 章节切分。
@@ -1224,15 +1242,15 @@ func convertMobiData(data []byte) (*mobiBook, error) {
 			for _, p := range parts {
 				ch := sanitizeMobiUTF8(string(p))
 				// 纯外壳的空章（无文本也无图）跳过，避免目录出现空项。
-				if strings.TrimSpace(htmlToText(ch)) == "" && !strings.Contains(ch, "<img") && !strings.Contains(ch, "<svg") {
+				if strings.TrimSpace(stripHTMLText(ch)) == "" && !strings.Contains(ch, "<img") && !strings.Contains(ch, "<svg") {
 					continue
 				}
-				book.chapters = append(book.chapters, ch)
+				book.Chapters = append(book.Chapters, ch)
 			}
 		}
 	}
-	if len(book.chapters) == 0 {
-		book.chapters, book.kf7Offsets = splitKF7Chapters(text)
+	if len(book.Chapters) == 0 {
+		book.Chapters, book.kf7Offsets = splitKF7Chapters(text)
 		book.kf7Text = text
 	}
 
@@ -1249,7 +1267,7 @@ func convertMobiData(data []byte) (*mobiBook, error) {
 		if ext == "" {
 			continue
 		}
-		book.images[uid] = mobiImage{ext: ext, data: pdb.records[i]}
+		book.Images[uid] = Image{Ext: ext, Data: pdb.records[i]}
 	}
 
 	// KF8 的附加 flow 段（CSS / 内嵌 SVG），键保留 flow 段号。
@@ -1262,9 +1280,9 @@ func convertMobiData(data []byte) (*mobiBook, error) {
 				}
 				seg := text[start:end]
 				if strings.Contains(seg, "<svg") {
-					book.images[uint32(1000000+j)] = mobiImage{ext: "svg", data: []byte(seg)}
+					book.Images[uint32(1000000+j)] = Image{Ext: "svg", Data: []byte(seg)}
 				} else {
-					book.css[j] = seg
+					book.CSS[j] = seg
 				}
 			}
 		}
@@ -1277,29 +1295,29 @@ func convertMobiData(data []byte) (*mobiBook, error) {
 		for _, idx := range candidates {
 			if idx >= 0 && idx < len(pdb.records) {
 				if ext := detectImageExt(pdb.records[idx]); ext != "" {
-					book.cover = pdb.records[idx]
-					book.coverExt = ext
+					book.Cover = pdb.records[idx]
+					book.CoverExt = ext
 					break
 				}
 			}
 		}
 	}
-	if book.cover == nil {
+	if book.Cover == nil {
 		for uid := uint32(0); ; uid++ {
-			img, ok := book.images[uid]
+			img, ok := book.Images[uid]
 			if !ok {
 				break
 			}
-			book.cover = img.data
-			book.coverExt = img.ext
+			book.Cover = img.Data
+			book.CoverExt = img.Ext
 			break
 		}
 	}
 
 	// 正文引用改写：recindex / kindle:embed → images/；mobi6 的 filepos
 	// 内链 → 章节链接；kindle:pos 内链（依赖 fragment 表）降级为纯文本。
-	for i := range book.chapters {
-		book.chapters[i] = rewriteMobiHTML(book.chapters[i], book)
+	for i := range book.Chapters {
+		book.Chapters[i] = rewriteMobiHTML(book.Chapters[i], book)
 	}
 	return book, nil
 }
@@ -1317,7 +1335,7 @@ var (
 )
 
 // rewriteMobiHTML 把 MOBI 特有的资源与链接引用改写成 EPUB 形式。
-func rewriteMobiHTML(html string, book *mobiBook) string {
+func rewriteMobiHTML(html string, book *Book) string {
 	// URL 形式（KF8）：kindle:embed:NNN... → images/000NNN.ext。
 	html = reKindleEmbedURL.ReplaceAllStringFunc(html, func(tag string) string {
 		m := reKindleEmbedURL.FindStringSubmatch(tag)
@@ -1329,8 +1347,8 @@ func rewriteMobiHTML(html string, book *mobiBook) string {
 			return tag
 		}
 		ext := "jpg"
-		if img, ok := book.images[uint32(uid-1)]; ok {
-			ext = img.ext
+		if img, ok := book.Images[uint32(uid-1)]; ok {
+			ext = img.Ext
 		}
 		return m[1] + fmt.Sprintf("images/%06d.%s", uid, ext) + m[3]
 	})
@@ -1345,8 +1363,8 @@ func rewriteMobiHTML(html string, book *mobiBook) string {
 				return attr
 			}
 			ext := "jpg"
-			if img, ok := book.images[uint32(uid-1)]; ok {
-				ext = img.ext
+			if img, ok := book.Images[uint32(uid-1)]; ok {
+				ext = img.Ext
 			}
 			return fmt.Sprintf(` src="images/%06d.%s"`, uid, ext)
 		})
@@ -1371,7 +1389,7 @@ func rewriteMobiHTML(html string, book *mobiBook) string {
 		html = reFileposAttr.ReplaceAllString(html, "")
 	}
 	html = reKindlePosHref.ReplaceAllString(html, "$1$2")
-	// kindle:flowstyle 引用在打包阶段处理（见 buildEpubFromMobi），
+	// kindle:flowstyle 引用在打包阶段处理（见 BuildEpub），
 	// 这里保留原样。
 	return html
 }
@@ -1397,20 +1415,20 @@ var (
 	reChapterTitle   = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 )
 
-// mobiChapterTitle 从章 HTML 里提取标题：第一个 h1-h6，其次 <title>，
+// ChapterTitle 从章 HTML 里提取标题：第一个 h1-h6，其次 <title>，
 // 再次正文首行（mobi6 的 HTML 通常没有标题标签），都不合适就按序号命名。
-func mobiChapterTitle(html string, index int) string {
+func ChapterTitle(html string, index int) string {
 	if m := reChapterHeading.FindStringSubmatch(html); m != nil {
-		if t := strings.TrimSpace(htmlToText(m[1])); t != "" {
+		if t := strings.TrimSpace(stripHTMLText(m[1])); t != "" {
 			return t
 		}
 	}
 	if m := reChapterTitle.FindStringSubmatch(html); m != nil {
-		if t := strings.TrimSpace(htmlToText(m[1])); t != "" {
+		if t := strings.TrimSpace(stripHTMLText(m[1])); t != "" {
 			return t
 		}
 	}
-	text := htmlToText(html)
+	text := stripHTMLText(html)
 	for _, line := range strings.SplitN(text, "\n", 2) {
 		line = strings.TrimSpace(line)
 		runes := []rune(line)
@@ -1465,8 +1483,8 @@ func xmlEscape(s string) string {
 
 const mobiEpubContainer = `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`
 
-// buildEpubFromMobi 把转换结果打包成 EPUB 字节流，交给 parseEpub 走既有链路。
-func buildEpubFromMobi(book *mobiBook) ([]byte, error) {
+// BuildEpub 把转换结果打包成 EPUB 字节流，交给 parseEpub 走既有链路。
+func BuildEpub(book *Book) ([]byte, error) {
 	buf := &bytes.Buffer{}
 	w := zip.NewWriter(buf)
 
@@ -1489,14 +1507,14 @@ func buildEpubFromMobi(book *mobiBook) ([]byte, error) {
 		return nil, err
 	}
 
-	chapterTitles := make([]string, len(book.chapters))
-	for i, ch := range book.chapters {
+	chapterTitles := make([]string, len(book.Chapters))
+	for i, ch := range book.Chapters {
 		title := ""
-		if i < len(book.titles) {
-			title = book.titles[i]
+		if i < len(book.Titles) {
+			title = book.Titles[i]
 		}
 		if title == "" {
-			title = mobiChapterTitle(ch, i)
+			title = ChapterTitle(ch, i)
 		}
 		chapterTitles[i] = title
 		href := fmt.Sprintf("text/chap%04d.html", i+1)
@@ -1507,7 +1525,7 @@ func buildEpubFromMobi(book *mobiBook) ([]byte, error) {
 		var cssLinks strings.Builder
 		for _, m := range reFlowstyle.FindAllStringSubmatch(ch, -1) {
 			if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
-				if _, ok := book.css[n]; ok && !linked[n] {
+				if _, ok := book.CSS[n]; ok && !linked[n] {
 					linked[n] = true
 					fmt.Fprintf(&cssLinks, `<link rel="stylesheet" type="text/css" href="../styles/flow%04d.css"/>`, n)
 				}
@@ -1519,7 +1537,7 @@ func buildEpubFromMobi(book *mobiBook) ([]byte, error) {
 		// WebKit 的 XML 错误页；.html 走宽松解析。
 		doc := `<html><head><meta charset="utf-8"/><title>` +
 			xmlEscape(title) + `</title>` +
-			`<link rel="stylesheet" type="text/css" href="book.css"/>` +
+			`<link rel="stylesheet" type="text/css" href="book.CSS"/>` +
 			cssLinks.String() +
 			`</head><body>` + body + `</body></html>`
 		if err := writeEpubFile(w, href, doc); err != nil {
@@ -1534,12 +1552,12 @@ func buildEpubFromMobi(book *mobiBook) ([]byte, error) {
 	}
 
 	// 全局基础样式：MOBI 正文没有独立 CSS，给一份最小排版。
-	if err := writeEpubFile(w, "text/book.css", "p { margin: 0.4em 0; text-indent: 1.5em; }"); err != nil {
+	if err := writeEpubFile(w, "text/book.CSS", "p { margin: 0.4em 0; text-indent: 1.5em; }"); err != nil {
 		return nil, err
 	}
-	manifest = append(manifest, manifestItemEPUB{id: "book-css", href: "text/book.css", mediaType: "text/css"})
+	manifest = append(manifest, manifestItemEPUB{id: "book-css", href: "text/book.CSS", mediaType: "text/css"})
 
-	for i, css := range book.css {
+	for i, css := range book.CSS {
 		href := fmt.Sprintf("styles/flow%04d.css", i)
 		if err := writeEpubFile(w, href, css); err != nil {
 			return nil, err
@@ -1552,17 +1570,17 @@ func buildEpubFromMobi(book *mobiBook) ([]byte, error) {
 	}
 
 	// 图片按 recindex 写入，文件名与正文里的引用一致（1-based）。
-	ids := make([]uint32, 0, len(book.images))
-	for id := range book.images {
+	ids := make([]uint32, 0, len(book.Images))
+	for id := range book.Images {
 		ids = append(ids, id)
 	}
 	sortU32(ids)
 	for _, id := range ids {
-		img := book.images[id]
-		if img.ext == "svg" {
+		img := book.Images[id]
+		if img.Ext == "svg" {
 			// 内嵌 SVG flow，编号沿用 flow 段号（从 1 开始）。
 			href := fmt.Sprintf("images/svgflow%04d.svg", id-1000000)
-			if err := writeEpubFile(w, href, string(img.data)); err != nil {
+			if err := writeEpubFile(w, href, string(img.Data)); err != nil {
 				return nil, err
 			}
 			manifest = append(manifest, manifestItemEPUB{
@@ -1572,26 +1590,26 @@ func buildEpubFromMobi(book *mobiBook) ([]byte, error) {
 			})
 			continue
 		}
-		href := fmt.Sprintf("images/%06d.%s", id+1, img.ext)
-		if err := writeEpubBytes(w, href, img.data); err != nil {
+		href := fmt.Sprintf("images/%06d.%s", id+1, img.Ext)
+		if err := writeEpubBytes(w, href, img.Data); err != nil {
 			return nil, err
 		}
 		manifest = append(manifest, manifestItemEPUB{
 			id:        fmt.Sprintf("img%06d", id+1),
 			href:      href,
-			mediaType: imageMediaType(img.ext),
+			mediaType: imageMediaType(img.Ext),
 		})
 	}
 
 	// 封面：MOBI 的封面图落成独立文件并在 manifest 标记 cover-image，
 	// parseEpub 靠这个 property 提取封面给书架缩略图。
-	if book.cover != nil {
-		coverExt := book.coverExt
+	if book.Cover != nil {
+		coverExt := book.CoverExt
 		if coverExt == "" {
 			coverExt = "jpg"
 		}
 		coverHref := "images/cover." + coverExt
-		if err := writeEpubBytes(w, coverHref, book.cover); err != nil {
+		if err := writeEpubBytes(w, coverHref, book.Cover); err != nil {
 			return nil, err
 		}
 		manifest = append(manifest, manifestItemEPUB{
@@ -1614,12 +1632,12 @@ func buildEpubFromMobi(book *mobiBook) ([]byte, error) {
 	manifest = append(manifest, manifestItemEPUB{id: "nav", href: "nav.xhtml", mediaType: "application/xhtml+xml", properties: "nav"})
 
 	author := ""
-	if book.author != nil {
-		author = xmlEscape(*book.author)
+	if book.Author != nil {
+		author = xmlEscape(*book.Author)
 	}
 	language := "zh"
-	if book.language != nil && *book.language != "" {
-		language = *book.language
+	if book.Language != nil && *book.Language != "" {
+		language = *book.Language
 	}
 	var manifestXML strings.Builder
 	for _, item := range manifest {
@@ -1639,7 +1657,7 @@ func buildEpubFromMobi(book *mobiBook) ([]byte, error) {
 		creator = `<dc:creator>` + author + `</dc:creator>`
 	}
 	opf := `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="bookid">urn:bookdesk:mobi:` +
-		xmlEscape(book.title) + `</dc:identifier><dc:title>` + xmlEscape(book.title) + `</dc:title><dc:language>` +
+		xmlEscape(book.Title) + `</dc:identifier><dc:title>` + xmlEscape(book.Title) + `</dc:title><dc:language>` +
 		xmlEscape(language) + `</dc:language>` +
 		creator +
 		`</metadata><manifest>` + manifestXML.String() + `</manifest><spine>` + spineXML.String() + `</spine></package>`
@@ -1689,15 +1707,15 @@ func sortU32(ids []uint32) {
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 }
 
-// convertMobiFile 读入 MOBI/AZW3 文件并转成 EPUB 字节流。
-func convertMobiFile(path string) ([]byte, error) {
+// ConvertFile 读入 MOBI/AZW3 文件并转成 EPUB 字节流。
+func ConvertFile(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	book, err := convertMobiData(data)
+	book, err := ConvertData(data)
 	if err != nil {
 		return nil, err
 	}
-	return buildEpubFromMobi(book)
+	return BuildEpub(book)
 }

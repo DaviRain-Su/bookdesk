@@ -232,23 +232,33 @@ type WordLookupInput struct {
 	TurnID    string  `json:"turnId"`
 }
 
-// DiagramInput 是一次手绘动态图解生成或微调请求。
-// 带 BookID 时遵守与问 AI 相同的防剧透已读范围约束；
-// ExistingScript 非空时基于已有剧本微调；CheckFeedback 非空时为自动修复轮。
-type DiagramInput struct {
-	Prompt            string  `json:"prompt"`
+// DiagramBookContext 是多书图解分析中单本书的已读上下文定位。
+type DiagramBookContext struct {
 	BookID            string  `json:"bookId"`
 	BookTitle         string  `json:"bookTitle"`
-	Selection         string  `json:"selection"`
-	Explanation       string  `json:"explanation"`
-	CardContext       string  `json:"cardContext"`
 	VisibleText       string  `json:"visibleText"`
 	ChapterTitle      *string `json:"chapterTitle"`
 	CurrentSpineIndex int64   `json:"currentSpineIndex"`
-	AllowFuture       bool    `json:"allowFuture"`
-	ExistingScript    string  `json:"existingScript"`
-	CheckFeedback     string  `json:"checkFeedback"`
-	TurnID            string  `json:"turnId"`
+}
+
+// DiagramInput 是一次手绘动态图解生成或微调请求。
+// 支持单书（BookID）或多书（Books），每本书各自遵守防剧透已读范围约束；
+// ExistingScript 非空时基于已有剧本微调；CheckFeedback 非空时为自动修复轮。
+type DiagramInput struct {
+	Prompt            string               `json:"prompt"`
+	BookID            string               `json:"bookId"`
+	BookTitle         string               `json:"bookTitle"`
+	Books             []DiagramBookContext `json:"books"`
+	Selection         string               `json:"selection"`
+	Explanation       string               `json:"explanation"`
+	CardContext       string               `json:"cardContext"`
+	VisibleText       string               `json:"visibleText"`
+	ChapterTitle      *string              `json:"chapterTitle"`
+	CurrentSpineIndex int64                `json:"currentSpineIndex"`
+	AllowFuture       bool                 `json:"allowFuture"`
+	ExistingScript    string               `json:"existingScript"`
+	CheckFeedback     string               `json:"checkFeedback"`
+	TurnID            string               `json:"turnId"`
 }
 
 // OpenFileEvent 把 Finder 双击打开的文件交给前端导入。
@@ -357,4 +367,45 @@ type GenerateImageInput struct {
 // GeneratedImage 是生成结果：图片已经存进本机 images/ 目录。
 type GeneratedImage struct {
 	RelPath string `json:"relPath"`
+}
+
+// BackupInfo 是一份数据库快照的元信息。
+type BackupInfo struct {
+	Name    string `json:"name"`
+	Size    int64  `json:"size"`
+	ModTime int64  `json:"modTime"`
+}
+
+// CleanupResult 是清理未使用本地资源的结果。
+type CleanupResult struct {
+	Removed    int64 `json:"removed"`
+	FreedBytes int64 `json:"freedBytes"`
+}
+
+// Bookmark 是读者在全屏阅读里打下的页级书签。
+type Bookmark struct {
+	ID         string  `json:"id"`
+	BookID     string  `json:"bookId"`
+	CFI        string  `json:"cfi"`
+	SpineIndex int64   `json:"spineIndex"`
+	PageLabel  *string `json:"pageLabel"`
+	Excerpt    *string `json:"excerpt"`
+	CreatedAt  int64   `json:"createdAt"`
+}
+
+type SaveBookmarkInput struct {
+	BookID     string  `json:"bookId"`
+	CFI        string  `json:"cfi"`
+	SpineIndex int64   `json:"spineIndex"`
+	PageLabel  *string `json:"pageLabel"`
+	Excerpt    *string `json:"excerpt"`
+}
+
+// UpdateCheckResult 是用户手动点击「检查更新」后的版本对比结果。
+type UpdateCheckResult struct {
+	CurrentVersion string `json:"currentVersion"`
+	LatestVersion  string `json:"latestVersion"`
+	HasUpdate      bool   `json:"hasUpdate"`
+	ReleaseURL     string `json:"releaseUrl"`
+	ReleaseNotes   string `json:"releaseNotes"`
 }

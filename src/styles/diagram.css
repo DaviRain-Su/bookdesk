@@ -1,0 +1,768 @@
+/* ---------- 手绘动态图解卡 & 轻量生成浮层 ---------- */
+
+.diagram-card {
+  width: 540px;
+  padding: 0;
+  overflow: hidden;
+  background: var(--bg-elevated, #fcfbf8);
+  display: flex;
+  flex-direction: column;
+}
+
+.diagram-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 36px 8px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.diagram-card-title {
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.diagram-card-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  max-width: 200px;
+}
+
+.diagram-card-source > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.diagram-player {
+  display: flex;
+  flex-direction: column;
+}
+
+.diagram-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #fdfbf7;
+  cursor: pointer;
+}
+
+.diagram-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.diagram-controls {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-top: 1px solid var(--border);
+  background: rgba(248, 246, 240, 0.85);
+}
+
+.diagram-player.is-compact .diagram-controls {
+  padding: 5px 8px;
+  gap: 5px;
+}
+
+.diagram-ctl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated, #fff);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.diagram-ctl-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.diagram-ctl-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.diagram-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.diagram-step-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  min-width: 24px;
+  text-align: center;
+}
+
+.diagram-seek {
+  flex: 1;
+  min-width: 60px;
+  accent-color: var(--accent, #2f6b52);
+  cursor: pointer;
+}
+
+.diagram-time {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.diagram-refine-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated, #fff);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.diagram-refine-toggle:hover,
+.diagram-refine-toggle.is-active {
+  border-color: var(--accent, #2f6b52);
+  color: var(--accent, #2f6b52);
+  background: var(--accent-soft);
+}
+
+.diagram-refine {
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--border);
+  background: rgba(252, 251, 248, 0.96);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.diagram-refine-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.diagram-refine-row input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #fff;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.diagram-refine-row input:focus {
+  outline: none;
+  border-color: var(--accent, #2f6b52);
+}
+
+.diagram-refine-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--accent, #2f6b52);
+  color: #fff;
+  cursor: pointer;
+}
+
+.diagram-refine-send:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.diagram-refine-status {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.diagram-refine-error {
+  margin: 0;
+  font-size: 11.5px;
+  color: #b43c3c;
+}
+
+.diagram-empty {
+  padding: 36px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.explain-diagram-preview {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.diagramgen-panel {
+  width: 356px;
+}
+
+.diagramgen-context-pill {
+  font-size: 11.5px;
+  color: var(--accent, #2f6b52);
+  background: var(--accent-soft, rgba(47, 107, 82, 0.09));
+  border-radius: 8px;
+  padding: 5px 9px;
+}
+
+.diagramgen-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.diagramgen-chip {
+  font-size: 11px;
+  color: var(--ink-2);
+  background: rgba(0, 0, 0, 0.035);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 9px;
+  cursor: pointer;
+}
+
+.diagramgen-chip:hover:not(:disabled) {
+  border-color: var(--accent, #2f6b52);
+  color: var(--accent, #2f6b52);
+}
+
+.diagramgen-select {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #fff;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.diagramgen-future {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.imagegen-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.imagegen-label {
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.imagegen-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.imagegen-hint {
+  font-size: 11px;
+  color: var(--ink-3);
+  line-height: 1.4;
+}
+
+.imagegen-error {
+  margin: 0;
+  font-size: 12px;
+  color: #b43c3c;
+}
+
+.imagegen-pending {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--accent-soft, rgba(47, 107, 82, 0.08));
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.chat-detail-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.text-card.has-accent {
+  border-top-width: 3px;
+}
+
+.diagramgen-mode {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.045);
+}
+
+.diagramgen-mode button {
+  height: 24px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.diagramgen-mode button.is-active {
+  background: var(--bg-elevated, #fff);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.graph-undo-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 22;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(252, 251, 248, 0.96);
+  backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-float);
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.graph-undo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated, #fff);
+  color: var(--accent, #2f6b52);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.graph-undo-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent, #2f6b52);
+}
+
+.node-handle-vertical {
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.card:hover .node-handle-vertical,
+.card.is-selected .node-handle-vertical {
+  opacity: 0.7;
+}
+
+.node-handle-ghost {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+
+.diagram-card-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.diagram-head-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.diagram-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.diagram-icon-btn:hover {
+  background: var(--accent-soft);
+  color: var(--accent, #2f6b52);
+}
+
+.diagram-refine-send.is-stop {
+  background: #b43c3c;
+}
+
+.small-danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  background: #b43c3c;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.small-danger:hover {
+  filter: brightness(0.95);
+}
+
+.diagram-lightbox-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  display: grid;
+  place-items: center;
+  padding: 28px;
+}
+
+.diagram-lightbox-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(24, 22, 19, 0.42);
+  backdrop-filter: blur(4px);
+}
+
+.diagram-lightbox-panel {
+  position: relative;
+  width: min(980px, 92vw);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elevated, #fcfbf8);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-float);
+  overflow: hidden;
+}
+
+.diagram-lightbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px 10px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.diagram-lightbox-titles {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.diagram-lightbox-titles h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.diagram-lightbox-titles span {
+  font-size: 12px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.diagram-lightbox-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.diagram-lightbox-body {
+  padding: 0;
+}
+
+.diagramgen-scope {
+  flex: 1;
+  display: flex;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.045);
+}
+
+.diagramgen-scope button {
+  flex: 1;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.diagramgen-scope button.is-active {
+  background: var(--bg-elevated, #fff);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.diagramgen-books-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.diagramgen-books-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.diagramgen-clear-books {
+  font-size: 11px;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.diagramgen-clear-books:hover:not(:disabled) {
+  color: var(--accent, #2f6b52);
+}
+
+.diagramgen-book-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 82px;
+  overflow-y: auto;
+}
+
+.diagramgen-book-pill {
+  max-width: 100%;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(0, 0, 0, 0.025);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.diagramgen-book-pill.is-picked {
+  border-color: var(--accent, #2f6b52);
+  background: var(--accent-soft, rgba(47, 107, 82, 0.12));
+  color: var(--accent, #2f6b52);
+  font-weight: 500;
+}
+
+.diagramgen-book-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ---------- ErrorBoundary ---------- */
+
+.error-boundary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: var(--bg-elevated);
+  color: var(--ink);
+}
+
+.error-boundary.is-page {
+  width: 100%;
+  height: 100%;
+}
+
+.error-boundary.is-panel {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+}
+
+.error-boundary.is-card {
+  width: 100%;
+  min-height: 180px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.error-boundary-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  max-width: 320px;
+  color: var(--ink-2);
+}
+
+.error-boundary-box h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.error-boundary-msg {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-3);
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.error-boundary-box .text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+/* ---------- Settings backup list ---------- */
+
+.settings-backup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.settings-backup-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.settings-backup-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-backup-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.settings-backup-sub {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.settings-backup-row .text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.settings-update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+}
+
+.settings-update-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.settings-update-head span {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.settings-update-notes {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+
+
+
+
+

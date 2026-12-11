@@ -30,7 +30,7 @@ window.mygo = {
   on() { return () => {}; },
   async call(method) {
     if (method === "Library.EpubURL") return url;
-    if (method === "Notes.ListHighlights" || method === "Characters.List") return [];
+    if (method === "Notes.ListHighlights" || method === "Characters.List" || method === "Reading.ListBookmarks" || method === "Reading.ListProgress" || method === "Library.ListBackups") return [];
     if (method === "Board.Save") return;
     if (method === "Fonts.List") return [{ family: "Songti SC" }, { family: "Kaiti SC" }];
     if (method === "Images.Status") return { hasKey: false, model: "gpt-image-2.5-sunburst", baseUrl: "" };

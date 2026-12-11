@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DIAGRAM_HEIGHT,
   DIAGRAM_WIDTH,
@@ -6,7 +6,7 @@ import {
   renderDiagramFrame,
   type DiagramScript,
 } from "../../lib/diagram";
-import { Pause, Play, RotateCcw } from "lucide-react";
+import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from "lucide-react";
 
 interface Props {
   script: DiagramScript;
@@ -14,6 +14,8 @@ interface Props {
   autoPlay?: boolean;
   /** 紧凑模式（用于气泡内预览）。 */
   compact?: boolean;
+  /** 允许键盘快捷键控制（用于放大播放弹层：←/→ 切步，空格播放/暂停）。 */
+  keyboardControls?: boolean;
   /** 右侧额外动作按钮（例如画布卡片里的「微调」按钮）。 */
   extraActions?: React.ReactNode;
 }
@@ -28,6 +30,7 @@ export default function DiagramPlayer({
   script,
   autoPlay = false,
   compact = false,
+  keyboardControls = false,
   extraActions,
 }: Props) {
   const timeline = useMemo(() => compileDiagramTimeline(script), [script]);
@@ -37,11 +40,16 @@ export default function DiagramPlayer({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const startedAtRef = useRef<number>(0);
+  const timeRef = useRef<number>(time);
+  timeRef.current = time;
 
   // 剧本更新（例如微调完成）后刷新画面：若开启 autoPlay 从头播，否则展示最新完整尾帧。
   useEffect(() => {
+    const initTime = autoPlay ? 0 : timeline.duration;
     setPlaying(autoPlay);
-    setTime(autoPlay ? 0 : timeline.duration);
+    setTime(initTime);
+    timeRef.current = initTime;
+    startedAtRef.current = performance.now() - initTime * 1000;
   }, [script, timeline.duration, autoPlay]);
 
   // 渲染当前时间帧
@@ -66,10 +74,11 @@ export default function DiagramPlayer({
       rafRef.current = null;
       return;
     }
-    const startOffset = time >= timeline.duration - 0.02 ? 0 : time;
+    const startOffset = timeRef.current >= timeline.duration - 0.02 ? 0 : timeRef.current;
     startedAtRef.current = performance.now() - startOffset * 1000;
     const tick = (now: number) => {
       const next = Math.min(timeline.duration, (now - startedAtRef.current) / 1000);
+      timeRef.current = next;
       setTime(next);
       if (next >= timeline.duration) {
         setPlaying(false);
@@ -84,23 +93,82 @@ export default function DiagramPlayer({
     };
   }, [playing, timeline.duration]);
 
-  const togglePlay = () => {
+  // 计算每一步的结束定格点（用于「上一步 / 下一步」按步查看，完整展示该步动作与字幕）。
+  const stepEndpoints = useMemo(() => {
+    const starts = timeline.stepStarts;
+    if (starts.length === 0) return [timeline.duration];
+    return starts.map((start, idx) => {
+      const nextStart = starts[idx + 1];
+      if (nextStart === undefined) return Math.max(start, timeline.duration - 0.06);
+      return Math.max(start, nextStart - 0.28);
+    });
+  }, [timeline]);
+
+  const currentStepIndex = useMemo(() => {
+    const starts = timeline.stepStarts;
+    let idx = 0;
+    for (let i = 0; i < starts.length; i++) {
+      if (time >= starts[i]! - 0.02) idx = i;
+    }
+    return idx;
+  }, [timeline.stepStarts, time]);
+
+  const togglePlay = useCallback(() => {
     if (playing) {
       setPlaying(false);
       return;
     }
-    if (time >= timeline.duration - 0.05) {
+    if (timeRef.current >= timeline.duration - 0.05) {
+      timeRef.current = 0;
       setTime(0);
     }
+    startedAtRef.current = performance.now() - timeRef.current * 1000;
     setPlaying(true);
-  };
+  }, [playing, timeline.duration]);
 
-  const replay = () => {
+  const replay = useCallback(() => {
+    timeRef.current = 0;
+    startedAtRef.current = performance.now();
     setTime(0);
     setPlaying(true);
-  };
+  }, []);
+
+  const jumpStep = useCallback(
+    (delta: -1 | 1) => {
+      const total = stepEndpoints.length;
+      if (total <= 1) return;
+      const targetIdx = Math.max(0, Math.min(total - 1, currentStepIndex + delta));
+      const targetTime = stepEndpoints[targetIdx] ?? timeline.duration;
+      setPlaying(false);
+      timeRef.current = targetTime;
+      startedAtRef.current = performance.now() - targetTime * 1000;
+      setTime(targetTime);
+    },
+    [currentStepIndex, stepEndpoints, timeline.duration],
+  );
+
+  useEffect(() => {
+    if (!keyboardControls) return;
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      if (event.key === " ") {
+        event.preventDefault();
+        togglePlay();
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        jumpStep(-1);
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        jumpStep(1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [keyboardControls, togglePlay, jumpStep]);
 
   const sliderValue = timeline.duration > 0 ? Math.round((time / timeline.duration) * 1000) : 0;
+  const totalSteps = timeline.stepStarts.length;
 
   return (
     <div className={`diagram-player ${compact ? "is-compact" : ""}`}>
@@ -130,6 +198,33 @@ export default function DiagramPlayer({
         >
           <RotateCcw size={12} />
         </button>
+        {totalSteps > 1 ? (
+          <span className="diagram-stepper" aria-label="按步查看">
+            <button
+              type="button"
+              className="diagram-ctl-btn"
+              disabled={currentStepIndex <= 0}
+              onClick={() => jumpStep(-1)}
+              title="上一步"
+              aria-label="上一步"
+            >
+              <ChevronLeft size={13} />
+            </button>
+            <span className="diagram-step-count">
+              {currentStepIndex + 1}/{totalSteps}
+            </span>
+            <button
+              type="button"
+              className="diagram-ctl-btn"
+              disabled={currentStepIndex >= totalSteps - 1}
+              onClick={() => jumpStep(1)}
+              title="下一步"
+              aria-label="下一步"
+            >
+              <ChevronRight size={13} />
+            </button>
+          </span>
+        ) : null}
         <input
           type="range"
           className="diagram-seek"
@@ -139,6 +234,7 @@ export default function DiagramPlayer({
           aria-label="播放进度"
           onChange={(e) => {
             const next = (Number(e.target.value) / 1000) * timeline.duration;
+            timeRef.current = next;
             setTime(next);
             if (playing) {
               startedAtRef.current = performance.now() - next * 1000;

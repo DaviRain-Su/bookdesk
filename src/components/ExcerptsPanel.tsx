@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Highlighter, MessageSquareQuote, Share2, Trash2, X } from "lucide-react";
 import { Notes } from "../mygo";
-import { EXPORT_BOOK_EVENT, SHARE_CARD_EVENT } from "../lib/share";
+import { emitBookdesk, onBookdesk } from "../lib/events";
 import type { Highlight } from "../types";
 import type { LibraryBook } from "./LibraryDrawer";
 
@@ -46,27 +46,22 @@ export default function ExcerptsPanel({ open, books, onClose, onOpenHighlight }:
 
   // 书页上保存或删除了评论，摘录列表跟着刷新。
   useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{ id?: string; comment?: string | null }>).detail;
+    return onBookdesk("bookdesk:highlight-comment-changed", (detail) => {
       if (!detail?.id) return;
       setItems((list) =>
         list.map((item) =>
           item.id === detail.id ? { ...item, comment: detail.comment ?? null } : item,
         ),
       );
-    };
-    window.addEventListener("bookdesk:highlight-comment-changed", handler);
-    return () => window.removeEventListener("bookdesk:highlight-comment-changed", handler);
+    });
   }, []);
 
   const remove = async (item: Highlight) => {
     try {
       await Notes.deleteHighlight(item.id);
       setItems((list) => list.filter((x) => x.id !== item.id));
-      window.dispatchEvent(
-        new CustomEvent("bookdesk:highlight-deleted", { detail: { id: item.id } }),
-      );
-      window.dispatchEvent(new Event("bookdesk:highlights-changed"));
+      emitBookdesk("bookdesk:highlight-deleted", { id: item.id });
+      emitBookdesk("bookdesk:highlights-changed");
     } catch (err) {
       setError(`删除摘录失败：${errorText(err)}`);
     }
@@ -150,11 +145,7 @@ export default function ExcerptsPanel({ open, books, onClose, onOpenHighlight }:
                 <button
                   className="excerpt-export"
                   title="导出这本书的公开页"
-                  onClick={() =>
-                    window.dispatchEvent(
-                      new CustomEvent(EXPORT_BOOK_EVENT, { detail: { bookId: group.bookId } }),
-                    )
-                  }
+                  onClick={() => emitBookdesk("bookdesk:export-book", { bookId: group.bookId })}
                 >
                   导出
                 </button>
@@ -184,18 +175,14 @@ export default function ExcerptsPanel({ open, books, onClose, onOpenHighlight }:
                       className="excerpt-share"
                       title="做成图片分享"
                       onClick={() =>
-                        window.dispatchEvent(
-                          new CustomEvent(SHARE_CARD_EVENT, {
-                            detail: {
-                              bookId: item.bookId,
-                              bookTitle: book?.title,
-                              author: book?.author,
-                              chapter: item.location.pageLabel,
-                              quote: item.text,
-                              color: item.color,
-                            },
-                          }),
-                        )
+                        emitBookdesk("bookdesk:share-card", {
+                          bookId: item.bookId,
+                          bookTitle: book?.title,
+                          author: book?.author,
+                          chapter: item.location.pageLabel,
+                          quote: item.text,
+                          color: item.color,
+                        })
                       }
                     >
                       <Share2 size={13} />

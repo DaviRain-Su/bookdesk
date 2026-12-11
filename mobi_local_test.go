@@ -6,15 +6,17 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"bookdesk/internal/mobi"
 )
 
-func dumpMobi(t *testing.T, path string) *mobiBook {
+func dumpMobi(t *testing.T, path string) *mobi.Book {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Skipf("本地样例不存在：%s", path)
 	}
-	book, err := convertMobiData(data)
+	book, err := mobi.ConvertData(data)
 	if err != nil {
 		t.Fatalf("转换失败 %s: %v", path, err)
 	}
@@ -23,22 +25,22 @@ func dumpMobi(t *testing.T, path string) *mobiBook {
 
 func TestLocalAliceMobi7(t *testing.T) {
 	book := dumpMobi(t, "/tmp/mobi-samples/alice.azw3")
-	t.Logf("title=%q author=%v chapters=%d images=%d", book.title, book.author, len(book.chapters), len(book.images))
-	for i, ch := range book.chapters {
+	t.Logf("title=%q author=%v chapters=%d images=%d", book.Title, book.Author, len(book.Chapters), len(book.Images))
+	for i, ch := range book.Chapters {
 		plain := strings.TrimSpace(htmlToText(ch))
 		head := plain
 		if len(head) > 60 {
 			head = head[:60]
 		}
-		t.Logf("  ch%d title=%q len=%d head=%q", i, mobiChapterTitle(ch, i), len(plain), head)
+		t.Logf("  ch%d title=%q len=%d head=%q", i, mobi.ChapterTitle(ch, i), len(plain), head)
 	}
-	if len(book.chapters) < 5 {
-		t.Fatalf("mobi7 章节切分失败：只有 %d 章", len(book.chapters))
+	if len(book.Chapters) < 5 {
+		t.Fatalf("mobi7 章节切分失败：只有 %d 章", len(book.Chapters))
 	}
-	if book.title != "Alice's Adventures in Wonderland" {
-		t.Fatalf("书名错误：%q", book.title)
+	if book.Title != "Alice's Adventures in Wonderland" {
+		t.Fatalf("书名错误：%q", book.Title)
 	}
-	epub, err := buildEpubFromMobi(book)
+	epub, err := mobi.BuildEpub(book)
 	if err != nil {
 		t.Fatalf("EPUB 打包失败: %v", err)
 	}
@@ -50,24 +52,24 @@ func TestLocalAliceMobi7(t *testing.T) {
 
 func TestLocalKF8(t *testing.T) {
 	book := dumpMobi(t, "/tmp/mobi-samples/kf8.azw3")
-	t.Logf("title=%q author=%v chapters=%d images=%d css=%d", book.title, book.author, len(book.chapters), len(book.images), len(book.css))
-	for i, ch := range book.chapters {
+	t.Logf("title=%q author=%v chapters=%d images=%d css=%d", book.Title, book.Author, len(book.Chapters), len(book.Images), len(book.CSS))
+	for i, ch := range book.Chapters {
 		plain := strings.TrimSpace(htmlToText(ch))
 		head := plain
 		if len(head) > 60 {
 			head = head[:60]
 		}
-		t.Logf("  ch%d title=%q len=%d head=%q", i, mobiChapterTitle(ch, i), len(plain), head)
+		t.Logf("  ch%d title=%q len=%d head=%q", i, mobi.ChapterTitle(ch, i), len(plain), head)
 	}
-	if len(book.chapters) < 3 {
-		t.Fatalf("KF8 章节重建失败：只有 %d 章", len(book.chapters))
+	if len(book.Chapters) < 3 {
+		t.Fatalf("KF8 章节重建失败：只有 %d 章", len(book.Chapters))
 	}
-	for i, ch := range book.chapters {
+	for i, ch := range book.Chapters {
 		if strings.Contains(ch, "kindle:embed") {
 			t.Errorf("ch%d 残留 kindle:embed 引用", i)
 		}
 	}
-	epub, err := buildEpubFromMobi(book)
+	epub, err := mobi.BuildEpub(book)
 	if err != nil {
 		t.Fatalf("EPUB 打包失败: %v", err)
 	}
@@ -94,16 +96,16 @@ func TestLocalHuffCdic(t *testing.T) {
 	book := dumpMobi(t, "/tmp/mobi-samples/mobi6-huffcdic.mobi")
 	// 三个 pagebreak 切成四章，统计全部章节的正文。
 	var plain strings.Builder
-	for _, ch := range book.chapters {
+	for _, ch := range book.Chapters {
 		plain.WriteString(strings.TrimSpace(htmlToText(ch)))
 	}
 	text := plain.String()
-	t.Logf("title=%q chapters=%d text=%d head=%q", book.title, len(book.chapters), len(text), headOf(text, 80))
+	t.Logf("title=%q chapters=%d text=%d head=%q", book.Title, len(book.Chapters), len(text), headOf(text, 80))
 	if len(text) < 50 {
 		t.Fatalf("HUFF/CDIC 解压内容过短：%d 字符", len(text))
 	}
 	// 解压出的内容应是人类可读文本（不包含大量替换符）。
-	bad := strings.Count(text, "�")
+	bad := strings.Count(text, "\uFFFD")
 	if bad > len(text)/50 {
 		t.Fatalf("HUFF/CDIC 解压出现乱码：替换符 %d / 长度 %d", bad, len(text))
 	}
@@ -120,24 +122,24 @@ func TestLocalDRMRejected(t *testing.T) {
 	if err != nil {
 		t.Skipf("本地样例不存在：%v", err)
 	}
-	if _, err := convertMobiData(data); err != errEncrypted {
-		t.Fatalf("期望 errEncrypted，得到 %v", err)
+	if _, err := mobi.ConvertData(data); err != mobi.ErrEncrypted {
+		t.Fatalf("期望 ErrEncrypted，得到 %v", err)
 	}
 }
 
 func TestLocalHybridKF8Boundary(t *testing.T) {
 	book := dumpMobi(t, "/tmp/mobi-samples/azw3-combo.azw3")
 	total := 0
-	for i, ch := range book.chapters {
+	for i, ch := range book.Chapters {
 		plain := strings.TrimSpace(htmlToText(ch))
 		total += len(plain)
-		t.Logf("  ch%d title=%q len=%d head=%q", i, mobiChapterTitle(ch, i), len(plain), headOf(plain, 60))
+		t.Logf("  ch%d title=%q len=%d head=%q", i, mobi.ChapterTitle(ch, i), len(plain), headOf(plain, 60))
 	}
 	if total < 50 {
 		t.Fatalf("hybrid 文件正文过短：%d 字符", total)
 	}
 	// 混合文件必须走 KF8 部分（version 8），而不是 mobi6 的旧正文。
-	for i, ch := range book.chapters {
+	for i, ch := range book.Chapters {
 		if strings.Contains(ch, "kindle:") {
 			t.Errorf("ch%d 残留 kindle: 引用", i)
 		}
@@ -150,7 +152,7 @@ func TestLocalCorruptFiles(t *testing.T) {
 		if err != nil {
 			t.Skipf("本地样例不存在：%v", err)
 		}
-		_, err = convertMobiData(data)
+		_, err = mobi.ConvertData(data)
 		if err == nil {
 			t.Errorf("%s：损坏文件竟转换成功", name)
 		} else {

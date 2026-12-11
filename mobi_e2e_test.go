@@ -5,8 +5,11 @@ package main
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"bookdesk/internal/mobi"
 )
 
 const snowballPath = "/Users/davirian/Downloads/滚雪球  巴菲特和他的财富人生 (纪念版) = The Snowball Warren Buffett and the Business of Life ([美] 艾丽斯・施罗德 (Alice Schroeder) 著  覃扬眉, 丁颖颖 etc.) (z-library.sk, 1lib.sk, z-lib.sk).azw3"
@@ -54,7 +57,7 @@ func TestImportMobiEndToEnd(t *testing.T) {
 		if ch.SpineIndex == 0 {
 			continue // 扉页没有标题
 		}
-		title := mobiChapterTitle(ch.Text, int(ch.SpineIndex))
+		title := mobi.ChapterTitle(ch.Text, int(ch.SpineIndex))
 		for _, frag := range []string{"ersion=", "ding=", "g=\"UTF", "ss=\"calibre"} {
 			if strings.HasPrefix(title, frag) {
 				bad++
@@ -178,4 +181,32 @@ func cut(s string, n int) string {
 		return string(r[:n])
 	}
 	return s
+}
+
+// TestImportOneMobiEndToEnd 验证 internal/mobi 产出的 EPUB 可被根包 parseEpub 完整读回。
+func TestImportOneMobiEndToEnd(t *testing.T) {
+	epubBytes, err := mobi.BuildEpub(&mobi.Book{
+		Title:    "端到端书",
+		Chapters: []string{"<p>唯一一章</p>", "<p>另一章</p>"},
+	})
+	if err != nil {
+		t.Fatalf("mobi.BuildEpub 失败：%v", err)
+	}
+	epubPath := filepath.Join(t.TempDir(), "converted.epub")
+	if err := os.WriteFile(epubPath, epubBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := parseEpub(epubPath)
+	if err != nil {
+		t.Fatalf("parseEpub 失败：%v", err)
+	}
+	if parsed.Title != "端到端书" {
+		t.Errorf("parseEpub 书名 = %q", parsed.Title)
+	}
+	if len(parsed.Chapters) != 2 {
+		t.Fatalf("parseEpub 章节数 = %d, want 2", len(parsed.Chapters))
+	}
+	if !strings.Contains(parsed.Chapters[0].Text, "唯一一章") {
+		t.Errorf("章节文本缺失：%q", parsed.Chapters[0].Text)
+	}
 }

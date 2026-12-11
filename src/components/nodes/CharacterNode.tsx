@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { MessageCircle, X } from "lucide-react";
 import { Library } from "../../mygo";
+import { emitBookdesk } from "../../lib/events";
 
 export interface CharacterNodeData {
   characterId?: string | null;
@@ -13,26 +14,20 @@ export interface CharacterNodeData {
 }
 
 function updateNode(nodeId: string, patch: Record<string, unknown>) {
-  window.dispatchEvent(
-    new CustomEvent("bookdesk:update-node", { detail: { nodeId, patch } }),
-  );
+  emitBookdesk("bookdesk:update-node", { nodeId, patch });
 }
 
 function deleteNode(nodeId: string) {
-  window.dispatchEvent(new CustomEvent("bookdesk:delete-node", { detail: { nodeId } }));
+  emitBookdesk("bookdesk:delete-node", { nodeId });
 }
 
 function openChat(data: CharacterNodeData) {
-  window.dispatchEvent(
-    new CustomEvent("bookdesk:open-chat", {
-      detail: {
-        characterId: typeof data.characterId === "string" ? data.characterId : null,
-        bookId: data.bookId ?? "",
-        name: data.name ?? "",
-        description: typeof data.description === "string" ? data.description : "",
-      },
-    }),
-  );
+  emitBookdesk("bookdesk:open-chat", {
+    characterId: typeof data.characterId === "string" ? data.characterId : null,
+    bookId: data.bookId ?? "",
+    name: data.name ?? "",
+    description: typeof data.description === "string" ? data.description : "",
+  });
 }
 
 export default function CharacterNode({ id, data, selected }: NodeProps) {

@@ -1,0 +1,96 @@
+/* ---------- 全局夜间模式 ---------- */
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #141513;
+  --bg-elevated: #1c1d1a;
+  --card: #222420;
+  --border: #2e312b;
+  --border-strong: #3c4038;
+  --ink: #e5e2d8;
+  --ink-2: #a9a69a;
+  --ink-3: #77746a;
+  --accent: #52a47d;
+  --accent-soft: rgba(82, 164, 125, 0.16);
+  --highlight: #5a4b1f;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 10px 28px rgba(0, 0, 0, 0.34);
+  --shadow-float: 0 4px 12px rgba(0, 0, 0, 0.4), 0 20px 50px rgba(0, 0, 0, 0.52);
+}
+
+:root[data-theme="dark"] .topbar {
+  background: rgba(24, 25, 22, 0.88);
+}
+
+:root[data-theme="dark"] .stat,
+:root[data-theme="dark"] .pill-button,
+:root[data-theme="dark"] .board-title,
+:root[data-theme="dark"] .toolbar,
+:root[data-theme="dark"] .sidebar,
+:root[data-theme="dark"] .zoom-bar,
+:root[data-theme="dark"] .toast {
+  background: rgba(30, 32, 28, 0.92);
+}
+
+:root[data-theme="dark"] .board-menu,
+:root[data-theme="dark"] .topbar-more-menu,
+:root[data-theme="dark"] .toolbar-menu,
+:root[data-theme="dark"] .drawer,
+:root[data-theme="dark"] .lookup-panel,
+:root[data-theme="dark"] .imagegen-panel,
+:root[data-theme="dark"] .diagramgen-panel,
+:root[data-theme="dark"] .diagram-lightbox-panel,
+:root[data-theme="dark"] .toc-popover,
+:root[data-theme="dark"] .find-popover,
+:root[data-theme="dark"] .selection-popover,
+:root[data-theme="dark"] .comment-popover,
+:root[data-theme="dark"] .explain-popover,
+:root[data-theme="dark"] .hover-popover {
+  background: rgba(30, 32, 28, 0.97);
+}
+
+:root[data-theme="dark"] .card,
+:root[data-theme="dark"] .book-card,
+:root[data-theme="dark"] .text-card,
+:root[data-theme="dark"] .image-card,
+:root[data-theme="dark"] .character-card,
+:root[data-theme="dark"] .diagram-card,
+:root[data-theme="dark"] .canvas-empty-card,
+:root[data-theme="dark"] .settings-input,
+:root[data-theme="dark"] .settings-agent,
+:root[data-theme="dark"] .settings-backup-row,
+:root[data-theme="dark"] .chat-message.is-assistant,
+:root[data-theme="dark"] .chat-input,
+:root[data-theme="dark"] .ask-input,
+:root[data-theme="dark"] .diagram-refine-row input,
+:root[data-theme="dark"] .diagramgen-input,
+:root[data-theme="dark"] .card-edit input,
+:root[data-theme="dark"] .card-edit textarea {
+  background: var(--card);
+  color: var(--ink);
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] .book-header,
+:root[data-theme="dark"] .book-footer,
+:root[data-theme="dark"] .diagram-card-head {
+  background: var(--bg-elevated);
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] .text-card.is-other-book,
+:root[data-theme="dark"] .diagram-card.is-other-book {
+  background: #1b242f;
+  border-color: #2f4358;
+}
+
+:root[data-theme="dark"] .excerpt-share,
+:root[data-theme="dark"] .excerpt-delete {
+  background: rgba(34, 36, 32, 0.92);
+}
+
+:root[data-theme="dark"] .library-search,
+:root[data-theme="dark"] .library-sort {
+  background: var(--bg-elevated);
+  color: var(--ink);
+  border-color: var(--border);
+}

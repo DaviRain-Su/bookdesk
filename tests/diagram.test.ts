@@ -3,6 +3,7 @@ import {
   activeCaptionAt,
   checkDiagramScript,
   compileDiagramTimeline,
+  describeDiagramStreamProgress,
   diagramToBoardGraph,
   extractDiagramJson,
   formatCheckFeedback,
@@ -218,5 +219,115 @@ describe("diagram check & timeline", () => {
     const dx = Math.abs(n1!.position.x - n2!.position.x);
     const dy = Math.abs(n1!.position.y - n2!.position.y);
     expect(dx >= 228 || dy >= 128).toBe(true);
+  });
+
+  test("picks vertical handles for top-to-bottom layout and persists handles across round-trip", () => {
+    const vertical: DiagramScript = {
+      diagram: 1,
+      steps: [
+        {
+          say: "上层决定下层。",
+          do: [
+            {
+              add: [
+                { id: "top", type: "rectangle", x: 360, y: 80, width: 200, height: 80, label: "顶层前提" },
+                { id: "bot", type: "rectangle", x: 360, y: 300, width: 200, height: 80, label: "底层结论" },
+                { id: "down", type: "arrow", from: "top", to: "bot", label: "推出" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const plan = diagramToBoardGraph(vertical, {
+      existingRects: [],
+      anchor: { x: 0, y: 0 },
+      quoteLocation: {
+        bookId: "b1",
+        cfi: "epubcfi(/6/4)",
+        spineIndex: 1,
+        href: "ch2.xhtml",
+        pageLabel: "第二章",
+        charOffset: null,
+      },
+      createId: (p, i) => `${p}-${i}`,
+    });
+    expect(plan.edges[0]?.sourceHandle).toBe("bottom");
+    expect(plan.edges[0]?.targetHandle).toBe("top");
+    expect((plan.nodes[0]?.data as { quoteLocation?: { cfi?: string } }).quoteLocation?.cfi).toBe(
+      "epubcfi(/6/4)",
+    );
+
+    const rt = parseEdges(serializeEdges(plan.edges));
+    expect(rt[0]?.sourceHandle).toBe("bottom");
+    expect(rt[0]?.targetHandle).toBe("top");
+  });
+
+  test("describes live streaming progress by step count", () => {
+    expect(describeDiagramStreamProgress('{"diagram":1,"title":"测试"', false)).toContain("规划");
+    expect(
+      describeDiagramStreamProgress('{"steps":[{"say":"一"},{"say":"二"}]}', false),
+    ).toContain("第 2 步");
+    expect(describeDiagramStreamProgress('{"steps":[{"say":"一"}]}', true)).toContain("优化布局");
+  });
+
+  test("auto-links generated board cards back to referenced source cards via refCardIds", () => {
+    const synthesis: DiagramScript = {
+      diagram: 1,
+      title: "跨书观点对照",
+      structure: "comparison",
+      steps: [
+        {
+          say: "两本书对秩序的看法形成呼应。",
+          do: [
+            {
+              add: [
+                {
+                  id: "a",
+                  type: "rectangle",
+                  x: 100,
+                  y: 160,
+                  width: 220,
+                  height: 90,
+                  label: "书甲：制度约束",
+                  color: "blue",
+                  refCardIds: ["card-a"],
+                },
+                {
+                  id: "b",
+                  type: "rectangle",
+                  x: 560,
+                  y: 160,
+                  width: 220,
+                  height: 90,
+                  label: "书乙：自发演化",
+                  color: "teal",
+                  refCardIds: ["card-b"],
+                },
+                { id: "cmp", type: "arrow", from: "a", to: "b", label: "对照" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const plan = diagramToBoardGraph(synthesis, {
+      existingRects: [
+        { x: 0, y: 0, width: 300, height: 200 },
+        { x: 0, y: 240, width: 300, height: 200 },
+      ],
+      existingNodeRects: {
+        "card-a": { x: 0, y: 0, width: 300, height: 200 },
+        "card-b": { x: 0, y: 240, width: 300, height: 200 },
+      },
+      anchor: { x: 400, y: 0 },
+      createId: (p, i) => `${p}-${i}`,
+    });
+
+    const refEdges = plan.edges.filter((e) => e.id.startsWith("e-ref-"));
+    expect(refEdges).toHaveLength(2);
+    expect(refEdges.some((e) => e.source === "card-a" && e.target === "text-0")).toBe(true);
+    expect(refEdges.some((e) => e.source === "card-b" && e.target === "text-1")).toBe(true);
   });
 });

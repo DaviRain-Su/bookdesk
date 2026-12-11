@@ -20,6 +20,18 @@ jobs:
       - name: go test
         run: CGO_ENABLED=0 go test ./...
 
+  go-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: go vet (macOS / cgo)
+        run: CGO_ENABLED=1 go vet ./...
+      - name: go test (macOS / cgo)
+        run: CGO_ENABLED=1 go test -count=1 ./...
+
   web:
     runs-on: ubuntu-latest
     steps:
@@ -31,3 +43,18 @@ jobs:
         run: bunx tsc --noEmit
       - name: bun 测试
         run: bun test ./tests
+
+  browser-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: 安装依赖
+        run: bun install --frozen-lockfile
+      - name: 安装临时 Playwright Chromium
+        run: npm install --no-save playwright && npx playwright install --with-deps chromium
+      - name: 浏览器回归测试（11 页）
+        run: bun run test:browser

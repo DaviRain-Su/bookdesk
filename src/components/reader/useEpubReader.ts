@@ -11,335 +11,55 @@ import { placeSelectionPopover } from "../../lib/popover";
 import { visibleTextFromReader } from "../../lib/visiblePage";
 import { registerReadingContext } from "../../lib/reading";
 import { convertHan } from "../../lib/han";
-import { REVEAL_EVENT, type RevealTarget } from "../../lib/reveal";
+import { emitBookdesk, onBookdesk } from "../../lib/events";
+import type { RevealTarget } from "../../lib/reveal";
 import { highlightEdgeStyles, highlightPaintStyles, searchHighlightPaintStyles } from "./highlightColors";
 import {
   hrefMatches,
-  normalizeHrefPath,
-  readerFontFamily,
   themeById,
-  type ReaderTheme,
 } from "./settings";
 import { bindPageKeys } from "../../lib/pageKeys";
 import { bindWheelTurn } from "../../lib/wheelTurn";
 import { stabilizeRenditionPagination } from "../../lib/epubLayout";
+import {
+  THEME_STYLE_ID,
+  bookSize,
+  findOccurrenceRange,
+  flattenToc,
+  hrefKey,
+  isEnglishSelection,
+  readerThemeCss,
+  sentenceAround,
+  type CommentDraft,
+  type EpubReader,
+  type ExplainSession,
+  type ReaderAction,
+  type ReaderHover,
+  type ReaderPageState,
+  type ReaderProgress,
+  type ReaderSelection,
+  type SpineChapterInfo,
+  type TocEntry,
+  type UseEpubReaderOptions,
+} from "./readerHelpers";
 
-export interface TocEntry {
-  label: string;
-  href: string;
-  depth: number;
-}
-
-export interface ReaderSelection {
-  cfiRange: string;
-  text: string;
-  x: number;
-  y: number;
-  flip: boolean;
-  existingId?: string;
-}
-
-/** CommentDraft 是正在编辑的一条划线评论；位置沿用划选浮层的坐标。 */
-export interface CommentDraft {
-  highlightId: string;
-  text: string;
-  x: number;
-  y: number;
-  flip: boolean;
-}
-
-export interface ReaderHover {
-  word: string;
-  sentence: string;
-  x: number;
-  y: number;
-  flip: boolean;
-}
-
-/** 贴着选区的解释 / 问 AI 气泡。翻译仍走侧栏。 */
-export interface ExplainSession {
-  bookId: string;
-  bookTitle: string;
-  mode: "ask" | "explain";
-  selection: string;
-  cfiRange: string;
-  existingId?: string;
-  x: number;
-  y: number;
-  flip: boolean;
-  source: string;
-  location: BookLocation;
-}
-
-export interface ReaderProgress {
-  bookId: string;
-  cfi: string;
-  spineIndex: number;
-  percent: number;
-  chapter: string;
-  /** 书卡为同步全屏位置而被动跳转；主动翻页时不带这个标记。 */
-  fromCardSync?: boolean;
-}
-
-export type ReaderAction =
-  | "highlight"
-  | "recolor"
-  | "card"
-  | "share"
-  | "remove"
-  | "character"
-  | "lookup"
-  | "ask"
-  | "explain"
-  | "translate"
-  | "comment";
-
-export interface UseEpubReaderOptions {
-  bookId: string;
-  title: string;
-  initialCfi?: string | null;
-  initialSpineIndex?: number;
-  initialPercent?: number;
-  initialReveal?: RevealTarget | null;
-  /** 只有全屏阅读传；书卡不传，保持原来的紧凑样式。 */
-  settings?: ReadingSettings;
-  /** 全屏阅读里创建人物后可以直接开始对话；书卡保持原来的行为。 */
-  mode?: "card" | "reader";
-  onProgress?: (progress: ReaderProgress) => void;
-  onReady?: () => void;
-}
-
-export interface ReaderPageState {
-  index: number;
-  total: number;
-  percent: number;
-  /** 当前章内的起止页码与本章总页数（由 epub.js relocated 提供）。 */
-  chapterPage: number;
-  chapterEndPage: number;
-  chapterTotal: number;
-  atStart: boolean;
-  atEnd: boolean;
-}
-
-export interface SpineChapterInfo {
-  index: number;
-  href: string;
-  label: string;
-}
-
-export interface EpubReader {
-  status: "loading" | "ready" | "error";
-  error: string;
-  retry: () => void;
-  toc: TocEntry[];
-  chapter: string;
-  currentHref: string;
-  spineChapters: SpineChapterInfo[];
-  page: ReaderPageState;
-  selection: ReaderSelection | null;
-  hover: ReaderHover | null;
-  explain: ExplainSession | null;
-  closeExplain: () => void;
-  saveExplain: (answer: string) => Promise<boolean>;
-  comment: CommentDraft | null;
-  turn: (dir: "prev" | "next") => void;
-  jumpTo: (href: string) => void;
-  jumpToIndex: (index: number) => void;
-  reveal: (target: RevealTarget) => void;
-  runAction: (action: ReaderAction, arg?: string) => void;
-  dismissSelection: () => void;
-  dismissHover: () => void;
-  saveComment: (highlightId: string, text: string) => void;
-  dismissComment: () => void;
-}
-
-const THEME_STYLE_ID = "epubjs-inserted-css-default";
-
-/** 全屏阅读的主题样式；用 registerCss 整体替换，反复改字号也不会越堆越多。 */
-function readerThemeCss(settings: ReadingSettings, theme: ReaderTheme): string {
-  // 夜间模式把书自带的深色字也压成浅色，否则黑字会消失在黑底上；图片适度压暗免得刺眼。
-  const forceInk =
-    settings.theme === "night"
-      ? `html body p, html body div, html body span, html body li,
-         html body blockquote, html body td, html body th,
-         html body h1, html body h2, html body h3, html body h4,
-         html body h5, html body h6, html body em, html body strong,
-         html body b, html body i, html body small, html body figcaption {
-           color: ${theme.ink} !important;
-         }
-         img {
-           filter: brightness(0.88) contrast(1.04);
-         }`
-      : "";
-  // 按排版轴分别约束图片与 SVG 尺寸，防止横排里的高图或竖排里的宽图跨页裁断。
-  const mediaRules = settings.vertical
-    ? `img {
-  max-height: 100%;
-  max-width: calc(100vw - 48px);
-  width: auto;
-  object-fit: contain;
-}
-svg {
-  max-height: 100%;
-  max-width: calc(100vw - 48px);
-}`
-    : `img {
-  max-width: 100%;
-  max-height: calc(100vh - 48px);
-  height: auto;
-  object-fit: contain;
-}
-svg {
-  max-width: 100%;
-  max-height: calc(100vh - 48px);
-}`;
-  return `
-html, body {
-  background: ${theme.bg} !important;
-  color: ${theme.ink} !important;
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
-}
-body {
-  font-family: ${readerFontFamily(settings)} !important;
-  font-size: ${settings.fontSize}px !important;
-  line-height: ${settings.lineHeight} !important;
-  margin: 0;
-}
-p {
-  margin: 0;
-  margin-block-end: 0.9em;
-  text-indent: 2em;
-}
-h1, h2, h3, h4 {
-  font-weight: 600;
-  line-height: 1.45;
-  break-after: avoid;
-  page-break-after: avoid;
-}
-blockquote {
-  margin-block: 1em;
-  margin-inline: 1.2em 0.6em;
-  padding-inline-start: 0.9em;
-  border-inline-start: 2px solid ${theme.muted};
-  opacity: 0.92;
-}
-blockquote p {
-  text-indent: 0;
-}
-hr {
-  border: 0;
-  border-block-start: 1px solid ${theme.muted};
-  opacity: 0.35;
-  margin-block: 1.4em;
-}
-pre, code {
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
-}
-pre {
-  max-width: 100%;
-  overflow-x: auto;
-}
-::selection {
-  background: ${theme.selection};
-}
-.rc-highlight {
-  cursor: pointer;
-}
-a {
-  color: ${theme.link} !important;
-}
-${mediaRules}
-${forceInk}
-`;
-}
-
-function locateText(nodes: Text[], index: number): { node: Text; offset: number } | null {
-  let acc = 0;
-  for (const node of nodes) {
-    const len = node.data.length;
-    if (index <= acc + len) return { node, offset: index - acc };
-    acc += len;
-  }
-  return null;
-}
-
-/** 在渲染后的章节里找到第 occurrence 次出现的 query，返回 DOM Range。 */
-function findOccurrenceRange(doc: Document, query: string, occurrence: number): Range | null {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return null;
-  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
-  const nodes: Text[] = [];
-  let full = "";
-  while (walker.nextNode()) {
-    const node = walker.currentNode as Text;
-    if (!node.data) continue;
-    nodes.push(node);
-    full += node.data;
-  }
-  const haystack = full.toLowerCase();
-  const matches: number[] = [];
-  let from = 0;
-  while (matches.length <= occurrence) {
-    const found = haystack.indexOf(needle, from);
-    if (found < 0) break;
-    matches.push(found);
-    from = found + Math.max(1, needle.length);
-  }
-  const index = matches[Math.min(occurrence, matches.length - 1)];
-  if (index === undefined) return null;
-  const start = locateText(nodes, index);
-  const end = locateText(nodes, index + needle.length);
-  if (!start || !end) return null;
-  const range = doc.createRange();
-  range.setStart(start.node, start.offset);
-  range.setEnd(end.node, end.offset);
-  return range;
-}
-
-function flattenToc(items: NavItem[] | undefined, depth = 0): TocEntry[] {
-  if (!items) return [];
-  const out: TocEntry[] = [];
-  for (const item of items) {
-    const href = String(item.href ?? "");
-    if (href) {
-      out.push({ label: (item.label || "未命名章节").trim(), href, depth });
-    }
-    if (item.subitems?.length) {
-      out.push(...flattenToc(item.subitems, depth + 1));
-    }
-  }
-  return out;
-}
-
-function hrefKey(href: string): string {
-  return normalizeHrefPath(href);
-}
-
-function bookSize(book: EpubBook): number {
-  const spine = book.spine as unknown as { length?: number; spineItems?: unknown[] };
-  return spine.length ?? spine.spineItems?.length ?? 0;
-}
+export type {
+  CommentDraft,
+  EpubReader,
+  ExplainSession,
+  ReaderAction,
+  ReaderHover,
+  ReaderPageState,
+  ReaderProgress,
+  ReaderSelection,
+  SpineChapterInfo,
+  TocEntry,
+  UseEpubReaderOptions,
+};
+export { isEnglishSelection, sentenceAround };
 
 function highlightsChanged() {
-  window.dispatchEvent(new CustomEvent("bookdesk:highlights-changed"));
-}
-
-/** 划选的是不是英文单词或短语：决定要不要显示「查词」。 */
-export function isEnglishSelection(text: string): boolean {
-  const t = text.replace(/\s+/g, " ").trim();
-  if (!t || t.length > 48) return false;
-  return /^[A-Za-z][A-Za-z'’\-]*(?: [A-Za-z][A-Za-z'’\-]*){0,4}$/.test(t);
-}
-
-/** 取选区所在段落，作为查词的语境。 */
-export function sentenceAround(range: Range): string {
-  let el: Element | null = range.startContainer.parentElement;
-  while (el && !/^(P|LI|BLOCKQUOTE|DIV|TD|TH|H1|H2|H3|H4|H5|H6)$/.test(el.tagName)) {
-    el = el.parentElement;
-  }
-  const text = (el?.textContent ?? "").replace(/\s+/g, " ").trim();
-  return text.slice(0, 600);
+  emitBookdesk("bookdesk:highlights-changed");
 }
 
 /**
@@ -414,6 +134,7 @@ export function useEpubReader(
   const [toc, setToc] = useState<TocEntry[]>([]);
   const [chapter, setChapter] = useState("");
   const [currentHrefState, setCurrentHrefState] = useState("");
+  const [currentCfi, setCurrentCfi] = useState("");
   const [spineChapters, setSpineChapters] = useState<SpineChapterInfo[]>([]);
   const [selection, setSelection] = useState<ReaderSelection | null>(null);
   const [hover, setHover] = useState<ReaderHover | null>(null);
@@ -449,28 +170,18 @@ export function useEpubReader(
 
   // 外部（搜索命中、摘录）要求跳到书里的某个位置。
   useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<RevealTarget>).detail;
+    return onBookdesk("bookdesk:reveal-location", (detail) => {
       if (!detail || detail.bookId !== bookId) return;
       cardSyncRef.current = false;
       if (revealRef.current) void revealRef.current(detail);
       else pendingReveal.current = detail;
-    };
-    window.addEventListener(REVEAL_EVENT, handler);
-    return () => window.removeEventListener(REVEAL_EVENT, handler);
+    });
   }, [bookId]);
 
   // 另一边（书卡或全屏阅读）新划的线，立刻同步过来。
   // 不同章节的划线先存进 epub.js 的注解表，翻到那一节时自动出现。
   useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{
-        bookId?: string;
-        id?: string;
-        cfi?: string;
-        text?: string;
-        color?: string;
-      }>).detail;
+    return onBookdesk("bookdesk:highlight-created", (detail) => {
       if (detail?.bookId !== bookId || !detail.id || !detail.cfi) return;
       if (highlightCfis.current.has(detail.id)) return;
       highlightTexts.current.set(detail.id, detail.text ?? "");
@@ -489,19 +200,12 @@ export function useEpubReader(
       } catch {
         /* 位置失效的旧划线忽略 */
       }
-    };
-    window.addEventListener("bookdesk:highlight-created", handler);
-    return () => window.removeEventListener("bookdesk:highlight-created", handler);
+    });
   }, [bookId]);
 
   // 另一边改了划线颜色，书页上的高亮跟着换色。
   useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{
-        bookId?: string;
-        id?: string;
-        color?: string;
-      }>).detail;
+    return onBookdesk("bookdesk:highlight-color-changed", (detail) => {
       if (detail?.bookId !== bookId || !detail.id || !detail.color) return;
       const cfi = highlightCfis.current.get(detail.id);
       if (!cfi) return;
@@ -524,15 +228,13 @@ export function useEpubReader(
       } catch {
         /* 位置失效的旧划线忽略 */
       }
-    };
-    window.addEventListener("bookdesk:highlight-color-changed", handler);
-    return () => window.removeEventListener("bookdesk:highlight-color-changed", handler);
+    });
   }, [bookId]);
 
   // 从摘录面板删除的划线，也要把书页上的高亮一起撤掉。
   useEffect(() => {
-    const handler = (event: Event) => {
-      const highlightId = (event as CustomEvent<{ id?: string }>).detail?.id;
+    return onBookdesk("bookdesk:highlight-deleted", (detail) => {
+      const highlightId = detail?.id;
       if (typeof highlightId !== "string") return;
       const cfi = highlightCfis.current.get(highlightId);
       if (!cfi) return;
@@ -545,23 +247,18 @@ export function useEpubReader(
       highlightCfis.current.delete(highlightId);
       highlightColors.current.delete(highlightId);
       setSelection((cur) => (cur?.existingId === highlightId ? null : cur));
-    };
-    window.addEventListener("bookdesk:highlight-deleted", handler);
-    return () => window.removeEventListener("bookdesk:highlight-deleted", handler);
+    });
   }, []);
 
   // 全屏阅读回到书桌时，让书卡跟着跳到同一页。
   useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{ bookId?: string; cfi?: string }>).detail;
+    return onBookdesk("bookdesk:sync-position", (detail) => {
       if (detail?.bookId !== bookId || !detail.cfi) return;
       const cfi = detail.cfi;
       cardSyncRef.current = true;
       if (renditionRef.current) void renditionRef.current.display(cfi).catch(() => {});
       else pendingSyncCfi.current = cfi;
-    };
-    window.addEventListener("bookdesk:sync-position", handler);
-    return () => window.removeEventListener("bookdesk:sync-position", handler);
+    });
   }, [bookId]);
 
   useEffect(() => {
@@ -595,6 +292,7 @@ export function useEpubReader(
     setToc([]);
     setChapter("");
     setCurrentHrefState("");
+    setCurrentCfi("");
     setSpineChapters([]);
     setSelection(null);
     setHover(null);
@@ -726,11 +424,13 @@ export function useEpubReader(
         });
         highlightTexts.current.set(saved.id, text);
         applyHighlight(cfiRange, saved.id, saved.color || color);
-        window.dispatchEvent(
-          new CustomEvent("bookdesk:highlight-created", {
-            detail: { bookId, id: saved.id, cfi: cfiRange, text, color: saved.color || color },
-          }),
-        );
+        emitBookdesk("bookdesk:highlight-created", {
+          bookId,
+          id: saved.id,
+          cfi: cfiRange,
+          text,
+          color: saved.color || color,
+        });
         highlightsChanged();
         return saved.id;
       } catch {
@@ -747,19 +447,15 @@ export function useEpubReader(
         savedHighlightID = await saveHighlight(current.cfiRange, current.selection);
       }
       if (!canSaveAiCard(current.existingId, savedHighlightID)) return false;
-      window.dispatchEvent(
-        new CustomEvent("bookdesk:add-ai-card", {
-          detail: {
-            bookId,
-            bookTitle: current.bookTitle,
-            mode: current.mode,
-            quote: current.selection,
-            answer: body,
-            source: current.source,
-            location: current.location,
-          },
-        }),
-      );
+      emitBookdesk("bookdesk:add-ai-card", {
+        bookId,
+        bookTitle: current.bookTitle,
+        mode: current.mode,
+        quote: current.selection,
+        answer: body,
+        source: current.source,
+        location: current.location,
+      });
       return true;
     };
 
@@ -1161,6 +857,7 @@ export function useEpubReader(
           const cfi = String(start.cfi ?? "");
           if (cfi && cfi !== lastCfi.current) {
             lastCfi.current = cfi;
+            setCurrentCfi(cfi);
             onProgressRef.current?.({
               bookId,
               cfi,
@@ -1574,11 +1271,11 @@ export function useEpubReader(
                   /* 位置失效的旧划线忽略 */
                 }
               }
-              window.dispatchEvent(
-                new CustomEvent("bookdesk:highlight-color-changed", {
-                  detail: { bookId, id: highlightId, color },
-                }),
-              );
+              emitBookdesk("bookdesk:highlight-color-changed", {
+                bookId,
+                id: highlightId,
+                color,
+              });
               highlightsChanged();
             })
             .catch(() => {});
@@ -1591,24 +1288,20 @@ export function useEpubReader(
             if (!current.existingId) {
               await saveHighlight(current.cfiRange, current.text);
             }
-            window.dispatchEvent(
-              new CustomEvent("bookdesk:add-quote-card", {
-                detail: {
-                  bookId,
-                  bookTitle: titleRef.current || "未命名书籍",
-                  quote: current.text,
-                  source: `${titleRef.current || "未命名书籍"}${chapterRef.current ? ` · ${chapterRef.current}` : ""}`,
-                  location: {
-                    bookId,
-                    cfi: current.cfiRange,
-                    spineIndex: pageRef.current.index,
-                    href: currentHref.current || null,
-                    pageLabel: chapterRef.current || null,
-                    charOffset: null,
-                  },
-                },
-              }),
-            );
+            emitBookdesk("bookdesk:add-quote-card", {
+              bookId,
+              bookTitle: titleRef.current || "未命名书籍",
+              quote: current.text,
+              source: `${titleRef.current || "未命名书籍"}${chapterRef.current ? ` · ${chapterRef.current}` : ""}`,
+              location: {
+                bookId,
+                cfi: current.cfiRange,
+                spineIndex: pageRef.current.index,
+                href: currentHref.current || null,
+                pageLabel: chapterRef.current || null,
+                charOffset: null,
+              },
+            });
             clearSelection();
             setSelection(null);
           })();
@@ -1621,17 +1314,13 @@ export function useEpubReader(
           const color = current.existingId
             ? highlightColors.current.get(current.existingId) || "yellow"
             : "yellow";
-          window.dispatchEvent(
-            new CustomEvent("bookdesk:share-card", {
-              detail: {
-                bookId,
-                bookTitle: titleRef.current || "未命名书籍",
-                chapter: chapterRef.current || null,
-                quote: text,
-                color,
-              },
-            }),
-          );
+          emitBookdesk("bookdesk:share-card", {
+            bookId,
+            bookTitle: titleRef.current || "未命名书籍",
+            chapter: chapterRef.current || null,
+            quote: text,
+            color,
+          });
           clearSelection();
           setSelection(null);
         };
@@ -1647,11 +1336,7 @@ export function useEpubReader(
               highlightColors.current.delete(highlightId);
               highlightComments.current.delete(highlightId);
               setComment((cur) => (cur?.highlightId === highlightId ? null : cur));
-              window.dispatchEvent(
-                new CustomEvent("bookdesk:highlight-deleted", {
-                  detail: { id: highlightId },
-                }),
-              );
+              emitBookdesk("bookdesk:highlight-deleted", { id: highlightId });
               highlightsChanged();
             })
             .catch(() => {});
@@ -1662,18 +1347,14 @@ export function useEpubReader(
           if (!current) return;
           const name = current.text.replace(/\s+/g, " ").trim().slice(0, 24);
           if (!name) return;
-          window.dispatchEvent(
-            new CustomEvent("bookdesk:add-character", {
-              detail: {
-                bookId,
-                bookTitle: titleRef.current || "未命名书籍",
-                name,
-                // 全屏阅读里点「人物」是想马上对话；书卡保持原来的行为，
-                // 先把人物卡放到画布上，由用户自己决定什么时候聊。
-                openChat: modeRef.current === "reader",
-              },
-            }),
-          );
+          emitBookdesk("bookdesk:add-character", {
+            bookId,
+            bookTitle: titleRef.current || "未命名书籍",
+            name,
+            // 全屏阅读里点「人物」是想马上对话；书卡保持原来的行为，
+            // 先把人物卡放到画布上，由用户自己决定什么时候聊。
+            openChat: modeRef.current === "reader",
+          });
           clearSelection();
           setSelection(null);
         };
@@ -1684,11 +1365,12 @@ export function useEpubReader(
           if (!text) return;
           const title = titleRef.current || "未命名书籍";
           if (mode === "translate") {
-            window.dispatchEvent(
-              new CustomEvent("bookdesk:ask-selection", {
-                detail: { bookId, bookTitle: title, mode, selection: text },
-              }),
-            );
+            emitBookdesk("bookdesk:ask-selection", {
+              bookId,
+              bookTitle: title,
+              mode,
+              selection: text,
+            });
             setExplain(null);
             clearSelection();
             setSelection(null);
@@ -1725,11 +1407,11 @@ export function useEpubReader(
           if (!word) return;
           const last = selectionRangeRef.current;
           const sentence = last ? sentenceAround(last.range) : "";
-          window.dispatchEvent(
-            new CustomEvent("bookdesk:lookup-word", {
-              detail: { word, sentence, bookTitle: titleRef.current || "未命名书籍" },
-            }),
-          );
+          emitBookdesk("bookdesk:lookup-word", {
+            word,
+            sentence,
+            bookTitle: titleRef.current || "未命名书籍",
+          });
           setSelection(null);
         };
         // 「评论」：已有划线直接开编辑器；新选区先用默认黄色划线落库拿到
@@ -1813,15 +1495,13 @@ export function useEpubReader(
       bookRef.current = null;
     };
     // 只按书切换引擎；回调通过 ref 读取，避免每次渲染重开书。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookId, openNonce]);
 
-  // 设置变化只改样式和分页，不重开书。
+  // 设置变化只改样式和分页，不重开书（通过序列化 settingsKey 触发）。
   const settingsKey = options.settings ? JSON.stringify(options.settings) : "";
   useEffect(() => {
     if (!options.settings) return;
     applySettingsRef.current?.(options.settings, { relayout: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settingsKey]);
 
   const turn = useCallback((dir: "prev" | "next") => {
@@ -1889,11 +1569,10 @@ export function useEpubReader(
             /* 位置失效的旧划线忽略 */
           }
         }
-        window.dispatchEvent(
-          new CustomEvent("bookdesk:highlight-comment-changed", {
-            detail: { id: highlightId, comment: trimmed || null },
-          }),
-        );
+        emitBookdesk("bookdesk:highlight-comment-changed", {
+          id: highlightId,
+          comment: trimmed || null,
+        });
         highlightsChanged();
       })
       .catch(() => {});
@@ -1911,6 +1590,7 @@ export function useEpubReader(
     toc,
     chapter,
     currentHref: currentHrefState,
+    currentCfi,
     spineChapters,
     page,
     selection,

@@ -124,3 +124,67 @@ func TestDatabaseBackupRotation(t *testing.T) {
 		}
 	}
 }
+
+// 备份落盘后不得遗留 .tmp 临时文件；若读取源库失败，不得删除任何已有旧备份。
+func TestDatabaseBackupAtomicAndKeepsOldOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	resetTestDB()
+	userDataDir = dir
+	booksDir = filepath.Join(dir, "books")
+	imagesDir = filepath.Join(dir, "images")
+	if err := ensureDir(booksDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDB(); err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+
+	backupDir := filepath.Join(dir, "backups")
+	entries, err := os.ReadDir(backupDir)
+	if err != nil {
+		t.Fatalf("read backups dir: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Fatalf("unexpected temp file left behind: %s", entry.Name())
+		}
+	}
+
+	// 另建一个目录放 5 份既有备份，并把 bookdesk.db 设为目录以触发拷贝阶段失败。
+	failDir := t.TempDir()
+	failBackups := filepath.Join(failDir, "backups")
+	if err := os.MkdirAll(failBackups, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(failDir, "bookdesk.db"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		name := "bookdesk-20210101-00000" + string(rune('0'+i)) + ".db"
+		if err := os.WriteFile(filepath.Join(failBackups, name), []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	prevUserDataDir := userDataDir
+	userDataDir = failDir
+	defer func() { userDataDir = prevUserDataDir }()
+
+	if err := backupDatabase(database, context.Background()); err == nil {
+		t.Fatalf("expected backupDatabase to fail when source bookdesk.db is unreadable")
+	}
+
+	kept := backupNames(t, failBackups)
+	if len(kept) != 5 {
+		t.Fatalf("expected all 5 existing backups to remain untouched on failure, got %d: %v", len(kept), kept)
+	}
+	failEntries, err := os.ReadDir(failBackups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range failEntries {
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Fatalf("unexpected temp file left behind after failed backup: %s", entry.Name())
+		}
+	}
+}

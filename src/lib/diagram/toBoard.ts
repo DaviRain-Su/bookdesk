@@ -24,6 +24,7 @@ interface FinalElement {
   to?: string;
   order: number;
   stepSay?: string;
+  refCardIds?: string[];
 }
 
 export interface BoardRect {
@@ -42,12 +43,41 @@ export interface DiagramBoardPlan {
 export interface DiagramToBoardOptions {
   /** 画布上已有节点的包围盒，用于自动避让空白区域。 */
   existingRects: BoardRect[];
+  /** 画布上已有原卡节点 ID 到包围盒的映射，用于按 refCardIds 自动回连原卡。 */
+  existingNodeRects?: Record<string, BoardRect>;
+  /** 本次分析输入的原卡 ID 列表（兜底：若模型未写 refCardIds 但输入卡 <= 4 张，可连到第一张总结卡）。 */
+  sourceCardIds?: string[];
   /** 首选锚点（例如来源书卡或图解卡右侧）。 */
   anchor: { x: number; y: number };
   bookId?: string | null;
   source?: string;
+  quoteLocation?: {
+    bookId: string;
+    cfi: string | null;
+    spineIndex: number;
+    href: string | null;
+    pageLabel: string | null;
+    charOffset: number | null;
+  } | null;
   /** 生成唯一 id 的工厂，测试可注入确定性序列。 */
   createId?: (prefix: string, index: number) => string;
+}
+
+/** 按两张卡片的中心相对位置选择最顺直的连接点，避免上下排列时连线绕大弯。 */
+function pickEdgeHandles(
+  from: { x: number; y: number; w: number; h: number },
+  to: { x: number; y: number; w: number; h: number },
+): { sourceHandle?: string; targetHandle?: string } {
+  const dx = to.x + to.w / 2 - (from.x + from.w / 2);
+  const dy = to.y + to.h / 2 - (from.y + from.h / 2);
+  if (Math.abs(dy) > Math.abs(dx) * 1.15) {
+    return dy >= 0
+      ? { sourceHandle: "bottom", targetHandle: "top" }
+      : { sourceHandle: "top-out", targetHandle: "bottom-in" };
+  }
+  return dx >= 0
+    ? {}
+    : { sourceHandle: "left-out", targetHandle: "right-in" };
 }
 
 const CARD_WIDTH = 228;
@@ -109,6 +139,9 @@ function extractFinalElements(script: DiagramScript): {
             stepSay,
           };
           if (el.type === "rectangle" || el.type === "ellipse" || el.type === "diamond") {
+            const refCardIds = Array.isArray(el.refCardIds)
+              ? el.refCardIds.filter((v): v is string => typeof v === "string" && v.trim() !== "")
+              : undefined;
             live.set(el.id, {
               ...base,
               x: el.x,
@@ -116,6 +149,7 @@ function extractFinalElements(script: DiagramScript): {
               w: el.width,
               h: el.height,
               label: el.label,
+              ...(refCardIds && refCardIds.length > 0 ? { refCardIds } : {}),
             });
           } else if (el.type === "text") {
             live.set(el.id, {
@@ -320,9 +354,15 @@ export function diagramToBoardGraph(
   );
 
   const idMap = new Map<string, string>();
+  const placedMap = new Map<string, { x: number; y: number; w: number; h: number }>();
   const nodes: Node[] = placed.map((item, idx) => {
     const nodeId = nextId("text", idx);
     idMap.set(item.card.id, nodeId);
+    const pos = {
+      x: Math.round(origin.x + item.x),
+      y: Math.round(origin.y + item.y),
+    };
+    placedMap.set(nodeId, { x: pos.x, y: pos.y, w: item.w, h: item.h });
     const rawText = (item.card.label ?? item.card.text ?? "").trim();
     const { title, body } = splitHeadingAndBody(rawText);
     const accentColor =
@@ -334,15 +374,13 @@ export function diagramToBoardGraph(
     return {
       id: nodeId,
       type: "text",
-      position: {
-        x: Math.round(origin.x + item.x),
-        y: Math.round(origin.y + item.y),
-      },
+      position: pos,
       data: {
         title,
         body: body || (item.card.stepSay && cards.length <= 5 ? item.card.stepSay : ""),
         source: options.source || script.title || "",
         sourceBookId: options.bookId ?? null,
+        ...(options.quoteLocation ? { quoteLocation: options.quoteLocation } : {}),
         kind: "ai",
         ...(isDimmed ? { tone: "muted" as const } : {}),
         ...(accentColor ? { accentColor } : {}),
@@ -356,6 +394,9 @@ export function diagramToBoardGraph(
     const source = arrow.from ? idMap.get(arrow.from) : undefined;
     const target = arrow.to ? idMap.get(arrow.to) : undefined;
     if (!source || !target || source === target) return;
+    const fromRect = placedMap.get(source);
+    const toRect = placedMap.get(target);
+    const handles = fromRect && toRect ? pickEdgeHandles(fromRect, toRect) : {};
     const stroke =
       arrow.color && arrow.color in DIAGRAM_PALETTE
         ? DIAGRAM_PALETTE[arrow.color].stroke
@@ -365,6 +406,7 @@ export function diagramToBoardGraph(
       id: nextId("e", idx),
       source,
       target,
+      ...handles,
       type: "default",
       ...(label
         ? {
@@ -385,6 +427,51 @@ export function diagramToBoardGraph(
       },
     });
   });
+
+  // 自动回连画布上已有原卡：优先使用模型在元素上标注的 refCardIds；
+  // 若模型未标注但本次分析明确带入了 1~4 张源卡片，则由源卡片虚线连到首张综合卡片，保持溯源。
+  const existingNodeRects = options.existingNodeRects ?? {};
+  const addedRefLinks = new Set<string>();
+  let refEdgeSeq = edges.length;
+
+  const pushRefEdge = (sourceCardId: string, targetNodeId: string) => {
+    const srcRect = existingNodeRects[sourceCardId];
+    const dstRect = placedMap.get(targetNodeId);
+    if (!srcRect || !dstRect) return;
+    const key = `${sourceCardId}->${targetNodeId}`;
+    if (addedRefLinks.has(key)) return;
+    addedRefLinks.add(key);
+    const handles = pickEdgeHandles(
+      { x: srcRect.x, y: srcRect.y, w: srcRect.width, h: srcRect.height },
+      dstRect,
+    );
+    edges.push({
+      id: nextId("e-ref", refEdgeSeq++),
+      source: sourceCardId,
+      target: targetNodeId,
+      ...handles,
+      type: "default",
+      markerEnd: { type: MarkerType.ArrowClosed, color: "#b8b3a6", width: 14, height: 14 },
+      style: { stroke: "#b8b3a6", strokeWidth: 1.35, strokeDasharray: "5 4" },
+    });
+  };
+
+  for (const item of placed) {
+    const targetNodeId = idMap.get(item.card.id);
+    if (!targetNodeId || !item.card.refCardIds?.length) continue;
+    for (const refId of item.card.refCardIds) {
+      pushRefEdge(refId, targetNodeId);
+    }
+  }
+
+  if (addedRefLinks.size === 0 && options.sourceCardIds && options.sourceCardIds.length > 0 && options.sourceCardIds.length <= 4) {
+    const firstTarget = nodes[0]?.id;
+    if (firstTarget) {
+      for (const refId of options.sourceCardIds) {
+        pushRefEdge(refId, firstTarget);
+      }
+    }
+  }
 
   return {
     nodes,

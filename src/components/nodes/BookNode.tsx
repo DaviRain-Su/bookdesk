@@ -12,6 +12,8 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import type { RevealTarget } from "../../lib/reveal";
+import { emitBookdesk, onBookdesk } from "../../lib/events";
+import ErrorBoundary from "../ErrorBoundary";
 import CommentPopover from "../reader/CommentPopover";
 import FindPopover from "../reader/FindPopover";
 import ExplainPopover from "../reader/ExplainPopover";
@@ -31,10 +33,14 @@ export interface BookNodeData {
 }
 
 export default function BookNode({ id, data, selected }: NodeProps) {
-  return <BookCard id={id} data={data as BookNodeData} selected={selected}>
-    <Handle type="target" position={Position.Left} className="node-handle" />
-    <Handle type="source" position={Position.Right} className="node-handle" />
-  </BookCard>;
+  return (
+    <ErrorBoundary variant="card" title="书卡显示异常" resetKey={id}>
+      <BookCard id={id} data={data as BookNodeData} selected={selected}>
+        <Handle type="target" position={Position.Left} className="node-handle" />
+        <Handle type="source" position={Position.Right} className="node-handle" />
+      </BookCard>
+    </ErrorBoundary>
+  );
 }
 
 export function BookCard({ id, data: d, selected, children }: {
@@ -53,32 +59,21 @@ export function BookCard({ id, data: d, selected, children }: {
     initialPercent: typeof d.percent === "number" ? d.percent : 0,
     initialReveal: d.reveal ?? null,
     onProgress: (progress) => {
-      window.dispatchEvent(
-        new CustomEvent("bookdesk:book-progress", {
-          detail: { nodeId: id, ...progress },
-        }),
-      );
+      emitBookdesk("bookdesk:book-progress", { nodeId: id, ...progress });
     },
   });
 
   useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{ nodeId?: string }>).detail;
+    return onBookdesk("bookdesk:find-in-book", (detail) => {
       if (detail?.nodeId !== id) return;
       setTocOpen(false);
       setFindOpen(true);
-    };
-    window.addEventListener("bookdesk:find-in-book", handler);
-    return () => window.removeEventListener("bookdesk:find-in-book", handler);
+    });
   }, [id]);
 
   const openFullscreen = () => {
-    window.dispatchEvent(
-      new CustomEvent("bookdesk:open-reader", {
-        // App 里的最新进度同时覆盖书卡翻页和上一次全屏阅读。
-        detail: { bookId: d.bookId },
-      }),
-    );
+    // App 里的最新进度同时覆盖书卡翻页和上一次全屏阅读。
+    emitBookdesk("bookdesk:open-reader", { bookId: d.bookId });
   };
 
   return (
@@ -133,11 +128,7 @@ export function BookCard({ id, data: d, selected, children }: {
           <button
             className="ghost-icon"
             title="从画布移除"
-            onClick={() =>
-              window.dispatchEvent(
-                new CustomEvent("bookdesk:delete-node", { detail: { nodeId: id } }),
-              )
-            }
+            onClick={() => emitBookdesk("bookdesk:delete-node", { nodeId: id })}
           >
             <Trash2 size={15} />
           </button>
@@ -208,15 +199,11 @@ export function BookCard({ id, data: d, selected, children }: {
                 const current = reader.hover;
                 reader.dismissHover();
                 if (!current) return;
-                window.dispatchEvent(
-                  new CustomEvent("bookdesk:lookup-word", {
-                    detail: {
-                      word: current.word,
-                      sentence: current.sentence,
-                      bookTitle: d.title ?? "未命名书籍",
-                    },
-                  }),
-                );
+                emitBookdesk("bookdesk:lookup-word", {
+                  word: current.word,
+                  sentence: current.sentence,
+                  bookTitle: d.title ?? "未命名书籍",
+                });
               }}
             >
               <Languages size={13} />

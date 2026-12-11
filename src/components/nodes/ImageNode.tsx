@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { Image as ImageIcon, X } from "lucide-react";
 import { Library } from "../../mygo";
+import { emitBookdesk } from "../../lib/events";
 
 export interface ImageNodeData {
   cardId?: string;
@@ -32,16 +33,15 @@ export function ImageCard({ id, data: d, selected, children }: {
         if (!relPath) return;
         const name = relPath.split("/").pop() ?? "";
         if (!name) return;
-        window.dispatchEvent(
-          new CustomEvent("bookdesk:update-node", {
-            detail: { nodeId: id, patch: { imageRelPath: relPath, src: `books://localhost/image/${name}` } },
-          }),
-        );
+        emitBookdesk("bookdesk:update-node", {
+          nodeId: id,
+          patch: { imageRelPath: relPath, src: `books://localhost/image/${name}` },
+        });
       })
       .catch(() => {});
   };
   const commit = () => {
-    window.dispatchEvent(new CustomEvent("bookdesk:update-node", { detail: { nodeId: id, patch: { caption: caption.trim() } } }));
+    emitBookdesk("bookdesk:update-node", { nodeId: id, patch: { caption: caption.trim() } });
     setEditing(false);
   };
   return <figure className={`card image-card ${selected ? "is-selected" : ""}`}
@@ -49,7 +49,7 @@ export function ImageCard({ id, data: d, selected, children }: {
     {children}
     <button className="node-delete" title="删除图片" onClick={(event) => {
       event.stopPropagation();
-      window.dispatchEvent(new CustomEvent("bookdesk:delete-node", { detail: { nodeId: id } }));
+      emitBookdesk("bookdesk:delete-node", { nodeId: id });
     }}><X size={13} /></button>
     {d.src && !failed ? <img src={d.src} alt={d.caption ?? ""} draggable={false} onError={() => setFailed(true)} /> :
       <div className="image-placeholder"><ImageIcon size={22} strokeWidth={1.5} />

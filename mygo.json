@@ -2,7 +2,7 @@
   "name": "书桌",
   "slug": "bookdesk",
   "identifier": "dev.davirian.bookdesk",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "macos": {
     "minimumSystemVersion": "13.0"
   },
@@ -17,6 +17,12 @@
       "ext": ["epub"],
       "name": "EPUB 电子书",
       "mimeType": "application/epub+zip",
+      "role": "Viewer"
+    },
+    {
+      "ext": ["mobi", "azw3", "prc", "azw"],
+      "name": "Kindle 电子书",
+      "mimeType": "application/x-mobipocket-ebook",
       "role": "Viewer"
     }
   ]

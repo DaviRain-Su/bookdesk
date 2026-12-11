@@ -8,6 +8,7 @@
     "build": "CGO_ENABLED=1 go run github.com/egoist/mygo/cmd/mygo build -skip-dmg .",
     "generate": "CGO_ENABLED=1 go run github.com/egoist/mygo/cmd/mygo generate .",
     "test": "bun test ./tests",
+    "test:browser": "node scripts/run-browser-regressions.mjs",
     "dev:web": "vite",
     "build:web": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit"

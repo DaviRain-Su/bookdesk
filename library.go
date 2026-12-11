@@ -11,8 +11,18 @@ import (
 	"sort"
 	"strings"
 
+	"bookdesk/internal/mobi"
+
 	"github.com/egoist/mygo"
 )
+
+func convertMobiFile(path string) ([]byte, error) {
+	out, err := mobi.ConvertFile(path)
+	if errors.Is(err, mobi.ErrEncrypted) {
+		return nil, errEncrypted
+	}
+	return out, err
+}
 
 // Library 负责导入、读取和 books:// 协议。
 type Library struct{}
@@ -251,7 +261,7 @@ func importErrorMessage(err error) string {
 		return "不支持加密的电子书（DRM）"
 	case errNotEpub:
 		return "不是支持的电子书文件（EPUB、MOBI、AZW3）"
-	case errBadMobi:
+	case mobi.ErrBadMobi:
 		return "不是有效的 MOBI / AZW3 文件"
 	case errMissingContainer, errMissingOPF:
 		return "EPUB 结构不完整，找不到书籍内容"
@@ -562,7 +572,7 @@ func handleBooksProtocol(w http.ResponseWriter, r *http.Request) {
 		respondFile(w, r, *book.CoverRelPath)
 	case strings.HasPrefix(p, "/image/"):
 		name := strings.TrimPrefix(p, "/image/")
-		if strings.Contains(name, "/") || name == "" {
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
 			http.Error(w, "bad path", http.StatusBadRequest)
 			return
 		}

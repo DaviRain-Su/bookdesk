@@ -39,6 +39,13 @@ export interface AiStatus {
   hasOpenAIKey: boolean;
 }
 
+/** BackupInfo 是一份数据库快照的元信息。 */
+export interface BackupInfo {
+  name: string;
+  size: number;
+  modTime: number;
+}
+
 /** BoardData 是一块画布的完整状态；画布服务叫 Board，两个名字不能撞。 */
 export interface BoardData {
   id: string;
@@ -118,6 +125,17 @@ export interface BookShareList {
   author: string;
   language: string;
   items: BookShareItem[];
+}
+
+/** Bookmark 是读者在全屏阅读里打下的页级书签。 */
+export interface Bookmark {
+  id: string;
+  bookId: string;
+  cfi: string;
+  spineIndex: number;
+  pageLabel: string | null;
+  excerpt: string | null;
+  createdAt: number;
 }
 
 export interface Card {
@@ -210,15 +228,31 @@ export interface ChatSessionRow {
   mode: string | null;
 }
 
+/** CleanupResult 是清理未使用本地资源的结果。 */
+export interface CleanupResult {
+  removed: number;
+  freedBytes: number;
+}
+
+/** DiagramBookContext 是多书图解分析中单本书的已读上下文定位。 */
+export interface DiagramBookContext {
+  bookId: string;
+  bookTitle: string;
+  visibleText: string;
+  chapterTitle: string | null;
+  currentSpineIndex: number;
+}
+
 /**
  * DiagramInput 是一次手绘动态图解生成或微调请求。
- * 带 BookID 时遵守与问 AI 相同的防剧透已读范围约束；
+ * 支持单书（BookID）或多书（Books），每本书各自遵守防剧透已读范围约束；
  * ExistingScript 非空时基于已有剧本微调；CheckFeedback 非空时为自动修复轮。
  */
 export interface DiagramInput {
   prompt: string;
   bookId: string;
   bookTitle: string;
+  books: DiagramBookContext[];
   selection: string;
   explanation: string;
   cardContext: string;
@@ -354,6 +388,14 @@ export interface ReadingState {
   lastBookId: string;
 }
 
+export interface SaveBookmarkInput {
+  bookId: string;
+  cfi: string;
+  spineIndex: number;
+  pageLabel: string | null;
+  excerpt: string | null;
+}
+
 export interface SaveCardInput {
   id: string | null;
   type: string;
@@ -446,6 +488,15 @@ export interface TestReply {
   message: string;
 }
 
+/** UpdateCheckResult 是用户手动点击「检查更新」后的版本对比结果。 */
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  releaseNotes: string;
+}
+
 export interface WordLookupInput {
   word: string;
   sentence: string | null;
@@ -457,8 +508,20 @@ export interface WordLookupInput {
 
 /** Library 负责导入、读取和 books:// 协议。 */
 export const Library = {
+  /** BackupNow 立即触发一次 WAL 合拢与原子数据库快照。 */
+  backupNow(): Promise<BackupInfo> {
+    return call("Library.BackupNow");
+  },
   chapterText(bookID: string, spineIndex: number): Promise<ChapterText | null> {
     return call("Library.ChapterText", bookID, spineIndex);
+  },
+  /** CheckUpdate 仅在用户主动点击设置里的「检查更新」时请求 GitHub Releases。 */
+  checkUpdate(): Promise<UpdateCheckResult> {
+    return call("Library.CheckUpdate");
+  },
+  /** CleanupOrphanImages 清理 images/ 中不再被任何画布节点、卡片、人物或书籍封面的文件。 */
+  cleanupOrphanImages(): Promise<CleanupResult> {
+    return call("Library.CleanupOrphanImages");
   },
   coverURL(bookID: string): Promise<string> {
     return call("Library.CoverURL", bookID);
@@ -476,6 +539,10 @@ export const Library = {
   epubURL(bookID: string): Promise<string> {
     return call("Library.EpubURL", bookID);
   },
+  /** ExportBackup 弹出系统保存对话框，把选定的快照流式复制到用户指定位置。 */
+  exportBackup(name: string): Promise<ShareFileResult> {
+    return call("Library.ExportBackup", name);
+  },
   /** ImportFolder 给自动化测试和以后的拖拽入口用。 */
   importFolder(dir: string): Promise<ImportFolderResult> {
     return call("Library.ImportFolder", dir);
@@ -485,6 +552,10 @@ export const Library = {
   },
   list(): Promise<Book[]> {
     return call("Library.List");
+  },
+  /** ListBackups 返回 data/backups/ 下所有数据库快照，按时间倒序排列（最新在前）。 */
+  listBackups(): Promise<BackupInfo[]> {
+    return call("Library.ListBackups");
   },
   pickAndImport(): Promise<ImportResult> {
     return call("Library.PickAndImport");
@@ -620,6 +691,12 @@ export const Chat = {
  * 只写 settings 表，不新建数据库，也不碰 books/ 里的书。
  */
 export const Reading = {
+  addBookmark(input: SaveBookmarkInput): Promise<Bookmark> {
+    return call("Reading.AddBookmark", input);
+  },
+  deleteBookmark(id: string): Promise<void> {
+    return call("Reading.DeleteBookmark", id);
+  },
   getProgress(bookID: string): Promise<BookProgress | null> {
     return call("Reading.GetProgress", bookID);
   },
@@ -628,6 +705,12 @@ export const Reading = {
   },
   getState(): Promise<ReadingState> {
     return call("Reading.GetState");
+  },
+  listBookmarks(bookID: string): Promise<Bookmark[]> {
+    return call("Reading.ListBookmarks", bookID);
+  },
+  listProgress(): Promise<BookProgress[]> {
+    return call("Reading.ListProgress");
   },
   saveProgress(p: BookProgress): Promise<void> {
     return call("Reading.SaveProgress", p);
@@ -740,6 +823,10 @@ export const Share = {
   copyCardPNG(input: ShareCardInput): Promise<void> {
     return call("Share.CopyCardPNG", input);
   },
+  /** CopyDiagramPNG 把图解 PNG 直接写入系统剪贴板，不写文件也不联网。 */
+  copyDiagramPNG(pngBase64: string): Promise<void> {
+    return call("Share.CopyDiagramPNG", pngBase64);
+  },
   /** ListBook 列出一本书可以放进公开页的划线。笔记文字只返回给本机界面，默认不导出。 */
   listBook(bookID: string): Promise<BookShareList> {
     return call("Share.ListBook", bookID);
@@ -751,6 +838,10 @@ export const Share = {
   /** SaveCardPNG 弹出保存对话框，把分享卡存成用户选定的 PNG。 */
   saveCardPNG(input: ShareCardInput): Promise<ShareFileResult> {
     return call("Share.SaveCardPNG", input);
+  },
+  /** SaveDiagramPNG 弹出系统保存对话框，把前端画布渲染的图解 PNG 保存到本地。 */
+  saveDiagramPNG(title: string, pngBase64: string): Promise<ShareFileResult> {
+    return call("Share.SaveDiagramPNG", title, pngBase64);
   },
   /** SaveHTML 把读者勾选的内容写成一个不依赖网络的 HTML 文件。 */
   saveHTML(input: BookExportInput): Promise<ShareFileResult> {

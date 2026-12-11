@@ -1,18 +1,43 @@
-import { useContext, useState, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
-import { LayoutGrid, Loader2, MapPin, PencilLine, Send, X } from "lucide-react";
+import {
+  Copy,
+  ImageDown,
+  LayoutGrid,
+  MapPin,
+  Maximize2,
+  PencilLine,
+  Send,
+  Square,
+  Undo2,
+  X,
+} from "lucide-react";
 import { ActiveBookContext } from "../ActiveBookContext";
+import { emitBookdesk } from "../../lib/events";
+import ErrorBoundary from "../ErrorBoundary";
 import DiagramPlayer from "../diagram/DiagramPlayer";
-import { generateDiagramWithCheck, type DiagramScript } from "../../lib/diagram";
+import { copyDiagramPNG, exportDiagramPNG } from "../diagram/DiagramLightbox";
+import {
+  generateDiagramWithCheck,
+  isDiagramCancelled,
+  type DiagramBookRef,
+  type DiagramScript,
+} from "../../lib/diagram";
 import type { BookLocation } from "../../types";
 
 export interface DiagramNodeData {
   title?: string;
   script?: DiagramScript;
+  previousScript?: DiagramScript;
+  previousTitle?: string;
   prompt?: string;
   quote?: string;
   source?: string;
   sourceBookId?: string | null;
+  /** 多书联动生成的图解卡保留全部参与书籍，微调时复用同一组多书上下文。 */
+  sourceBooks?: DiagramBookRef[];
+  /** 生成该图解卡时引用的画布原卡 id，拆成卡片网时继续保持回连溯源。 */
+  sourceCardIds?: string[];
   quoteLocation?: BookLocation | null;
   allowFuture?: boolean;
   repaired?: boolean;
@@ -20,21 +45,25 @@ export interface DiagramNodeData {
 }
 
 function updateNode(nodeId: string, patch: Record<string, unknown>) {
-  window.dispatchEvent(
-    new CustomEvent("bookdesk:update-node", { detail: { nodeId, patch } }),
-  );
+  emitBookdesk("bookdesk:update-node", { nodeId, patch });
 }
 
 function deleteNode(nodeId: string) {
-  window.dispatchEvent(new CustomEvent("bookdesk:delete-node", { detail: { nodeId } }));
+  emitBookdesk("bookdesk:delete-node", { nodeId });
+}
+
+function notifyToast(message: string, kind: "info" | "error" = "info") {
+  emitBookdesk("bookdesk:toast", { message, kind });
 }
 
 export default function DiagramNode({ id, data, selected }: NodeProps) {
   return (
-    <DiagramCard id={id} data={data as DiagramNodeData} selected={selected}>
-      <Handle type="target" position={Position.Left} className="node-handle" />
-      <Handle type="source" position={Position.Right} className="node-handle" />
-    </DiagramCard>
+    <ErrorBoundary variant="card" title="图解显示异常" resetKey={id}>
+      <DiagramCard id={id} data={data as DiagramNodeData} selected={selected}>
+        <Handle type="target" position={Position.Left} className="node-handle" />
+        <Handle type="source" position={Position.Right} className="node-handle" />
+      </DiagramCard>
+    </ErrorBoundary>
   );
 }
 
@@ -57,13 +86,27 @@ export function DiagramCard({
   const [refining, setRefining] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const script = d.script;
   const heading = (d.title || script?.title || "手绘图解").trim();
 
+  const stopRefine = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+  };
+
   const submitRefine = async () => {
     const instruction = refineInput.trim();
     if (!instruction || refining || !script) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
     setRefining(true);
     setError("");
     setStatus("正在按要求微调…");
@@ -72,12 +115,16 @@ export function DiagramCard({
         prompt: instruction,
         bookId: d.sourceBookId ?? "",
         bookTitle: d.source?.split(" · ")[0]?.trim() || "",
+        books: d.sourceBooks,
         selection: d.quote ?? "",
         allowFuture: Boolean(d.allowFuture),
         existingScript: script,
+        signal: controller.signal,
         onStatus: setStatus,
       });
       updateNode(id, {
+        previousScript: script,
+        previousTitle: heading,
         title: outcome.script.title || heading,
         script: outcome.script,
         prompt: instruction,
@@ -86,10 +133,49 @@ export function DiagramCard({
       setRefineInput("");
       setRefineOpen(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (!isDiagramCancelled(err)) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
+      if (abortRef.current === controller) abortRef.current = null;
       setRefining(false);
       setStatus("");
+    }
+  };
+
+  const revertPrevious = () => {
+    if (!d.previousScript) return;
+    updateNode(id, {
+      script: d.previousScript,
+      title: d.previousTitle || d.previousScript.title || "手绘图解",
+      previousScript: undefined,
+      previousTitle: undefined,
+    });
+    notifyToast("已退回上一版图解");
+  };
+
+  const openLightbox = () => {
+    if (!script) return;
+    emitBookdesk("bookdesk:preview-diagram", { title: heading, source: d.source, script });
+  };
+
+  const handleCopyPNG = async () => {
+    if (!script) return;
+    try {
+      await copyDiagramPNG(script);
+      notifyToast("已复制图解图片");
+    } catch (err) {
+      notifyToast(err instanceof Error ? err.message : "复制图片失败", "error");
+    }
+  };
+
+  const handleSavePNG = async () => {
+    if (!script) return;
+    try {
+      const res = await exportDiagramPNG(script, heading);
+      if (res.saved) notifyToast("已保存图解图片");
+    } catch (err) {
+      notifyToast(err instanceof Error ? err.message : "保存图片失败", "error");
     }
   };
 
@@ -103,6 +189,7 @@ export function DiagramCard({
         title="删除图解"
         onClick={(event) => {
           event.stopPropagation();
+          stopRefine();
           deleteNode(id);
         }}
       >
@@ -111,32 +198,62 @@ export function DiagramCard({
 
       <header className="diagram-card-head">
         <span className="diagram-card-title">{heading}</span>
-        {d.source ? (
-          <span className="diagram-card-source">
-            <span>{d.source}</span>
-            {d.quoteLocation && d.sourceBookId ? (
+        <span className="diagram-card-head-right nodrag">
+          {d.source ? (
+            <span className="diagram-card-source">
+              <span>{d.source}</span>
+              {d.quoteLocation && d.sourceBookId ? (
+                <button
+                  type="button"
+                  className="quote-locate"
+                  title="回到书里"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (!d.sourceBookId || !d.quoteLocation) return;
+                    emitBookdesk("bookdesk:open-quote-location", {
+                      bookId: d.sourceBookId,
+                      quote: d.quote ?? "",
+                      location: d.quoteLocation,
+                    });
+                  }}
+                >
+                  <MapPin size={11} />
+                </button>
+              ) : null}
+            </span>
+          ) : null}
+          {script ? (
+            <span className="diagram-head-icons" onPointerDown={(e) => e.stopPropagation()}>
               <button
                 type="button"
-                className="quote-locate nodrag"
-                title="回到书里"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  window.dispatchEvent(
-                    new CustomEvent("bookdesk:open-quote-location", {
-                      detail: {
-                        bookId: d.sourceBookId,
-                        quote: d.quote ?? "",
-                        location: d.quoteLocation,
-                      },
-                    }),
-                  );
-                }}
+                className="diagram-icon-btn"
+                title="复制高清图片"
+                aria-label="复制高清图片"
+                onClick={() => void handleCopyPNG()}
               >
-                <MapPin size={11} />
+                <Copy size={12} />
               </button>
-            ) : null}
-          </span>
-        ) : null}
+              <button
+                type="button"
+                className="diagram-icon-btn"
+                title="保存 PNG 图片"
+                aria-label="保存 PNG 图片"
+                onClick={() => void handleSavePNG()}
+              >
+                <ImageDown size={12} />
+              </button>
+              <button
+                type="button"
+                className="diagram-icon-btn"
+                title="放大播放"
+                aria-label="放大播放"
+                onClick={openLightbox}
+              >
+                <Maximize2 size={12} />
+              </button>
+            </span>
+          ) : null}
+        </span>
       </header>
 
       {script ? (
@@ -144,20 +261,29 @@ export function DiagramCard({
           script={script}
           extraActions={
             <>
+              {d.previousScript ? (
+                <button
+                  type="button"
+                  className="diagram-refine-toggle"
+                  onClick={revertPrevious}
+                  title="退回到微调前的上一版图解"
+                >
+                  <Undo2 size={12} />
+                  撤回
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="diagram-refine-toggle"
                 onClick={() => {
-                  window.dispatchEvent(
-                    new CustomEvent("bookdesk:layout-diagram-on-board", {
-                      detail: {
-                        script,
-                        anchorNodeId: id,
-                        bookId: d.sourceBookId ?? null,
-                        source: d.source || heading,
-                      },
-                    }),
-                  );
+                  emitBookdesk("bookdesk:layout-diagram-on-board", {
+                    script,
+                    anchorNodeId: id,
+                    bookId: d.sourceBookId ?? null,
+                    source: d.source || heading,
+                    quoteLocation: d.quoteLocation ?? null,
+                    sourceCardIds: d.sourceCardIds,
+                  });
                 }}
                 title="把图解里的节点和连线拆成书桌上可自由编辑的真实卡片"
               >
@@ -204,19 +330,32 @@ export function DiagramCard({
                   void submitRefine();
                 } else if (e.key === "Escape") {
                   e.preventDefault();
-                  setRefineOpen(false);
+                  if (refining) stopRefine();
+                  else setRefineOpen(false);
                 }
               }}
             />
-            <button
-              type="button"
-              className="diagram-refine-send"
-              disabled={refining || !refineInput.trim()}
-              onClick={() => void submitRefine()}
-              title="应用微调"
-            >
-              {refining ? <Loader2 size={13} className="spin" /> : <Send size={13} />}
-            </button>
+            {refining ? (
+              <button
+                type="button"
+                className="diagram-refine-send is-stop"
+                onClick={stopRefine}
+                title="停止微调"
+                aria-label="停止微调"
+              >
+                <Square size={12} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="diagram-refine-send"
+                disabled={!refineInput.trim()}
+                onClick={() => void submitRefine()}
+                title="应用微调"
+              >
+                <Send size={13} />
+              </button>
+            )}
           </div>
           {status ? <p className="diagram-refine-status">{status}</p> : null}
           {error ? <p className="diagram-refine-error">{error}</p> : null}

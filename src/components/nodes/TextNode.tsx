@@ -2,7 +2,8 @@ import { useContext, useState, type ReactNode } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { MapPin, Quote, Share2, X } from "lucide-react";
 import { ActiveBookContext } from "../ActiveBookContext";
-import { chapterFromSource, SHARE_CARD_EVENT } from "../../lib/share";
+import { emitBookdesk } from "../../lib/events";
+import { chapterFromSource } from "../../lib/share";
 import type { BookLocation } from "../../types";
 
 export interface TextNodeData {
@@ -20,19 +21,23 @@ export interface TextNodeData {
 }
 
 function updateNode(nodeId: string, patch: Record<string, unknown>) {
-  window.dispatchEvent(
-    new CustomEvent("bookdesk:update-node", { detail: { nodeId, patch } }),
-  );
+  emitBookdesk("bookdesk:update-node", { nodeId, patch });
 }
 
 function deleteNode(nodeId: string) {
-  window.dispatchEvent(new CustomEvent("bookdesk:delete-node", { detail: { nodeId } }));
+  emitBookdesk("bookdesk:delete-node", { nodeId });
 }
 
 export default function TextNode({ id, data, selected }: NodeProps) {
   return <TextCard id={id} data={data as TextNodeData} selected={selected}>
     <Handle type="target" position={Position.Left} className="node-handle" />
     <Handle type="source" position={Position.Right} className="node-handle" />
+    <Handle id="top" type="target" position={Position.Top} className="node-handle node-handle-vertical" />
+    <Handle id="bottom" type="source" position={Position.Bottom} className="node-handle node-handle-vertical" />
+    <Handle id="right-in" type="target" position={Position.Right} className="node-handle node-handle-ghost" />
+    <Handle id="left-out" type="source" position={Position.Left} className="node-handle node-handle-ghost" />
+    <Handle id="bottom-in" type="target" position={Position.Bottom} className="node-handle node-handle-ghost" />
+    <Handle id="top-out" type="source" position={Position.Top} className="node-handle node-handle-ghost" />
   </TextCard>;
 }
 
@@ -90,21 +95,18 @@ export function TextCard({ id, data: d, selected, children }: {
                 title="做成图片分享"
                 onClick={(event) => {
                   event.stopPropagation();
+                  if (!d.quote) return;
                   const chapter =
                     d.quoteLocation?.pageLabel || chapterFromSource(d.source) || null;
                   const sourceTitle = d.source?.split(" · ")[0]?.trim();
-                  window.dispatchEvent(
-                    new CustomEvent(SHARE_CARD_EVENT, {
-                      detail: {
-                        bookId: d.sourceBookId ?? "",
-                        bookTitle: sourceTitle || undefined,
-                        chapter,
-                        quote: d.quote,
-                        note: (d.body ?? "").trim(),
-                        color: "yellow",
-                      },
-                    }),
-                  );
+                  emitBookdesk("bookdesk:share-card", {
+                    bookId: d.sourceBookId ?? "",
+                    bookTitle: sourceTitle || undefined,
+                    chapter,
+                    quote: d.quote,
+                    note: (d.body ?? "").trim(),
+                    color: "yellow",
+                  });
                 }}
               >
                 <Share2 size={11} />
@@ -117,15 +119,12 @@ export function TextCard({ id, data: d, selected, children }: {
                 title="回到书里"
                 onClick={(event) => {
                   event.stopPropagation();
-                  window.dispatchEvent(
-                    new CustomEvent("bookdesk:open-quote-location", {
-                      detail: {
-                        bookId: d.sourceBookId,
-                        quote: d.quote ?? "",
-                        location: d.quoteLocation,
-                      },
-                    }),
-                  );
+                  if (!d.sourceBookId || !d.quoteLocation) return;
+                  emitBookdesk("bookdesk:open-quote-location", {
+                    bookId: d.sourceBookId,
+                    quote: d.quote ?? "",
+                    location: d.quoteLocation,
+                  });
                 }}
               >
                 <MapPin size={11} />

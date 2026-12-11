@@ -50,6 +50,40 @@ func (Share) CopyCardPNG(ctx context.Context, input ShareCardInput) error {
 	return mygo.Clipboard.Write(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, pngBytes))))
 }
 
+func decodePNGData(raw string) ([]byte, error) {
+	cleaned := strings.TrimSpace(raw)
+	if idx := strings.Index(cleaned, ","); idx >= 0 && strings.HasPrefix(cleaned[:idx], "data:") {
+		cleaned = cleaned[idx+1:]
+	}
+	if cleaned == "" {
+		return nil, fmt.Errorf("图片数据为空")
+	}
+	data, err := base64.StdEncoding.DecodeString(cleaned)
+	if err != nil || len(data) == 0 {
+		return nil, fmt.Errorf("图片数据格式无效")
+	}
+	return data, nil
+}
+
+// SaveDiagramPNG 弹出系统保存对话框，把前端画布渲染的图解 PNG 保存到本地。
+func (Share) SaveDiagramPNG(ctx context.Context, title, pngBase64 string) (ShareFileResult, error) {
+	pngBytes, err := decodePNGData(pngBase64)
+	if err != nil {
+		return ShareFileResult{}, err
+	}
+	name := exportBaseName(title) + "-图解.png"
+	return saveExportFile(ctx, "保存图解图片", name, "图片只保存在你选的位置，不会上传。", "PNG 图片", "png", pngBytes)
+}
+
+// CopyDiagramPNG 把图解 PNG 直接写入系统剪贴板，不写文件也不联网。
+func (Share) CopyDiagramPNG(ctx context.Context, pngBase64 string) error {
+	pngBytes, err := decodePNGData(pngBase64)
+	if err != nil {
+		return err
+	}
+	return mygo.Clipboard.Write(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, pngBytes))))
+}
+
 // ListBook 列出一本书可以放进公开页的划线。笔记文字只返回给本机界面，默认不导出。
 func (Share) ListBook(ctx context.Context, bookID string) (BookShareList, error) {
 	book, items, err := loadBookShare(bookID)

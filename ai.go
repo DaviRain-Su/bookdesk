@@ -1305,10 +1305,12 @@ JSON Schema：
 }
 
 支持的元素 type：
-- rectangle / ellipse / diamond：必填 id, x, y, width, height；可选 label, fontSize(默认18), color
+- rectangle / ellipse / diamond：必填 id, x, y, width, height；可选 label, fontSize(默认18), color, refCardIds(可选字符串数组，当这个框综合或对应了画布上已有的卡片 [cardId] 时，把对应的 cardId 写进 refCardIds，方便铺到画布时自动连回原卡)
 - text：必填 id, x, y, text；可选 fontSize(默认18), textAlign("left"|"center"|"right"), color
 - arrow：必填 id, from(元素id或[x,y]), to(元素id或[x,y])；可选 via([[x,y],...]), label, strokeStyle("solid"|"dashed"|"dotted"), color
 - line：必填 id, points([[x,y],...])；可选 closed(boolean), strokeStyle, strokeWidth, color
+
+多书分析提示：若给出了多本书或多本不同出处的卡片，请在框体标签或颜色里清晰区分书名出处（例如每本书用一个固定颜色），并突出跨书的对照、呼应或演进关系。
 
 支持的动作动词（每个 action 只能有一个）：
 - add：单个元素或元素数组；可选 enter("draw"|"fade"|"none")
@@ -1319,28 +1321,180 @@ JSON Schema：
 
 可用 color：ink, blue, teal, green, yellow, orange, red, violet, gray。`
 
+func diagramBookContexts(input DiagramInput) []DiagramBookContext {
+	var list []DiagramBookContext
+	seen := map[string]bool{}
+	for _, b := range input.Books {
+		id := strings.TrimSpace(b.BookID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		list = append(list, b)
+	}
+	if len(list) == 0 && strings.TrimSpace(input.BookID) != "" {
+		list = append(list, DiagramBookContext{
+			BookID:            input.BookID,
+			BookTitle:         input.BookTitle,
+			VisibleText:       input.VisibleText,
+			ChapterTitle:      input.ChapterTitle,
+			CurrentSpineIndex: input.CurrentSpineIndex,
+		})
+	}
+	return list
+}
+
+func appendBookDiagramContext(out *strings.Builder, book DiagramBookContext, snippetKey string, allowFuture bool, maxFallbackBytes int) {
+	ctxText := buildContext(ChatInput{
+		BookID:            book.BookID,
+		BookTitle:         book.BookTitle,
+		CharacterName:     snippetKey,
+		VisibleText:       book.VisibleText,
+		ChapterTitle:      book.ChapterTitle,
+		CurrentSpineIndex: book.CurrentSpineIndex,
+		AllowFuture:       allowFuture,
+	})
+	out.WriteString(ctxText)
+
+	// 当选中的书尚未在当前画布/阅读器里打开（VisibleText 为空）时，
+	// 仍严格在「已读范围」内补充已读前几章摘要，避免给模型发空白正文。
+	if strings.TrimSpace(book.VisibleText) == "" {
+		var fallbackRows []ChapterRangeRow
+		var err error
+		if allowFuture {
+			fallbackRows, err = allChapters(book.BookID)
+		} else {
+			fallbackRows, err = chaptersBefore(book.BookID, book.CurrentSpineIndex)
+		}
+		if err == nil && len(fallbackRows) > 0 {
+			startIdx := len(fallbackRows) - 3
+			if startIdx < 0 {
+				startIdx = 0
+			}
+			written := 0
+			out.WriteString("\n【已读前文节选】\n")
+			for _, row := range fallbackRows[startIdx:] {
+				if written >= maxFallbackBytes {
+					break
+				}
+				remain := maxFallbackBytes - written
+				excerpt := cutToByteLimit(strings.TrimSpace(row.Text), min(1400, remain))
+				if excerpt == "" {
+					continue
+				}
+				section := row.SpineIndex + 1
+				if section < 1 {
+					section = 1
+				}
+				fmt.Fprintf(out, "第 %d 节：%s\n", section, excerpt)
+				written += len(excerpt)
+			}
+		}
+	}
+
+	// 自动带入读者在这本书里的个人划线和评论（即使还没拖上画布），
+	// allowFuture 关闭时严格按已读范围过滤，防止带入后续章节的划线造成剧透。
+	bookID := book.BookID
+	if highlights, err := listHighlights(&bookID); err == nil && len(highlights) > 0 {
+		var currentChapterPrefix string
+		hasCurrentPrefix := false
+		if !allowFuture && strings.TrimSpace(book.VisibleText) != "" {
+			if row, ok, err := chapterAt(book.BookID, book.CurrentSpineIndex); err == nil && ok {
+				if prefix, found := readThroughPage(row.Text, book.VisibleText, maxGuardedBytes); found {
+					currentChapterPrefix = prefix
+					hasCurrentPrefix = true
+				}
+			}
+		}
+		var kept []Highlight
+		for _, h := range highlights {
+			quote := strings.TrimSpace(h.Text)
+			if quote == "" {
+				continue
+			}
+			if !allowFuture {
+				if h.Location.SpineIndex > book.CurrentSpineIndex {
+					continue
+				}
+				if h.Location.SpineIndex == book.CurrentSpineIndex {
+					if hasCurrentPrefix {
+						if _, _, ok := findNormalized(currentChapterPrefix, quote); !ok {
+							continue
+						}
+					} else if strings.TrimSpace(book.VisibleText) != "" {
+						if _, _, ok := findNormalized(book.VisibleText, quote); !ok {
+							continue
+						}
+					} else {
+						// 未打开书页且无可见页锚点时，只带入严格早于当前章节的划线，避免剧透本章后文。
+						continue
+					}
+				}
+			}
+			kept = append(kept, h)
+		}
+		if len(kept) > 0 {
+			maxHighlights := 12
+			if len(kept) > maxHighlights {
+				kept = kept[:maxHighlights]
+			}
+			maxBytes := min(2200, maxFallbackBytes)
+			written := 0
+			out.WriteString("\n【读者在这本书里的划线与笔记】\n")
+			for _, h := range kept {
+				if written >= maxBytes {
+					break
+				}
+				quote := cutToByteLimit(strings.TrimSpace(h.Text), 320)
+				if quote == "" {
+					continue
+				}
+				chapter := ""
+				if h.Location.PageLabel != nil {
+					chapter = strings.TrimSpace(*h.Location.PageLabel)
+				}
+				line := "- "
+				if chapter != "" {
+					line += "（" + chapter + "）"
+				}
+				line += "「" + quote + "」"
+				if h.Comment != nil {
+					if c := cutToByteLimit(strings.TrimSpace(*h.Comment), 240); c != "" {
+						line += " —— 读者笔记：" + c
+					}
+				}
+				line += "\n"
+				out.WriteString(line)
+				written += len(line)
+			}
+		}
+	}
+}
+
 func diagramUserMessage(input DiagramInput) (system, user string) {
+	books := diagramBookContexts(input)
 	system = diagramSystemBase
-	if strings.TrimSpace(input.BookID) != "" {
+	if len(books) > 0 {
 		system = withSpoilerGuard(diagramSystemBase)
 	}
 
 	var out strings.Builder
-	if strings.TrimSpace(input.BookID) != "" {
+	if len(books) > 0 {
 		snippetKey := firstRunes(strings.TrimSpace(input.Selection), 24)
 		if snippetKey == "" {
 			snippetKey = firstRunes(strings.TrimSpace(input.Prompt), 24)
 		}
-		ctxText := buildContext(ChatInput{
-			BookID:            input.BookID,
-			BookTitle:         input.BookTitle,
-			CharacterName:     snippetKey,
-			VisibleText:       input.VisibleText,
-			ChapterTitle:      input.ChapterTitle,
-			CurrentSpineIndex: input.CurrentSpineIndex,
-			AllowFuture:       input.AllowFuture,
-		})
-		out.WriteString(ctxText)
+		// 多本书时分摊单本节选预算，控制总上下文精炼。
+		perBookBudget := 3600
+		if len(books) > 1 {
+			perBookBudget = max(1200, 4800/len(books))
+		}
+		for i, book := range books {
+			if len(books) > 1 {
+				fmt.Fprintf(&out, "\n=== 参考书籍 %d ===\n", i+1)
+			}
+			appendBookDiagramContext(&out, book, snippetKey, input.AllowFuture, perBookBudget)
+		}
 	}
 
 	if sel := strings.TrimSpace(input.Selection); sel != "" {
@@ -1356,8 +1510,8 @@ func diagramUserMessage(input DiagramInput) (system, user string) {
 		out.WriteString("\n")
 	}
 	if cards := strings.TrimSpace(input.CardContext); cards != "" {
-		cut := ceilCharBoundary(cards, min(len(cards), 4000))
-		out.WriteString("\n【画布上选中的卡片内容】\n")
+		cut := ceilCharBoundary(cards, min(len(cards), 6000))
+		out.WriteString("\n【画布上的参考卡片（每张卡片带 [id] 与出处；若图解中的框直接综合了某些卡片，请在框体上填 refCardIds）】\n")
 		out.WriteString(cards[:cut])
 		out.WriteString("\n")
 	}
@@ -1393,8 +1547,9 @@ func (Ai) Diagram(ctx context.Context, input DiagramInput) (ChatReply, error) {
 	if strings.TrimSpace(input.Prompt) == "" &&
 		strings.TrimSpace(input.Selection) == "" &&
 		strings.TrimSpace(input.CardContext) == "" &&
-		strings.TrimSpace(input.ExistingScript) == "" {
-		return ChatReply{OK: false, Message: "先告诉我想画什么，或选中一段书页/卡片。"}, nil
+		strings.TrimSpace(input.ExistingScript) == "" &&
+		len(diagramBookContexts(input)) == 0 {
+		return ChatReply{OK: false, Message: "先告诉我想画什么，或选中书籍/卡片。"}, nil
 	}
 
 	system, user := diagramUserMessage(input)

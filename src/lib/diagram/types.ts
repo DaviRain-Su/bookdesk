@@ -73,6 +73,8 @@ export interface ShapeElementSpec extends BaseElementSpec {
   height: number;
   label?: string;
   fontSize?: number;
+  /** 该图解框所综合/对应的画布原卡 nodeId 列表，铺成卡片网时可自动回连原卡。 */
+  refCardIds?: string[];
 }
 
 export interface TextElementSpec extends BaseElementSpec {
