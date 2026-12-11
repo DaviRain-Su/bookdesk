@@ -474,7 +474,8 @@ await check("全屏阅读体验：铺满/双页切换、左右侧翻页、滚轮
   assert((latestProgress?.percent ?? 0) > percent1, `章内翻页后总进度应递增：${percent1} -> ${latestProgress?.percent}`);
 
   // 5. 打开目录浮层：当前章节高亮，且打开浮层时滚轮不再误翻正文
-  const tocBtn = overlay.querySelector('button[title="目录"]');
+  const tocBtn = overlay.querySelector('button[title="目录与书签"]');
+  assert(tocBtn, "顶栏缺少目录与书签按钮");
   tocBtn.click();
   await until(() => Boolean(overlay.querySelector(".toc-popover")), "打开目录浮层");
   const activeToc = overlay.querySelector(".toc-item.is-active")?.textContent?.trim();
@@ -488,7 +489,7 @@ await check("全屏阅读体验：铺满/双页切换、左右侧翻页、滚轮
     afterBlockedWheel.cfi === beforeBlockedWheel.cfi && afterBlockedWheel.sl === beforeBlockedWheel.sl,
     "目录打开时滚轮不应触发正文翻页",
   );
-  overlay.querySelector('.toc-popover button[title="关闭目录"]').click();
+  overlay.querySelector('.toc-popover button[title="关闭"]').click();
   await until(() => !overlay.querySelector(".toc-popover"), "关闭目录浮层");
 
   // 6. 点击底部进度条右侧跳转至第二章，随后键盘左键仍能正常回退

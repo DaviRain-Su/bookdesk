@@ -47,6 +47,9 @@ window.mygo = {
       case "Reading.ListBookmarks":
       case "Library.ListBackups": return [];
       case "Characters.List": return [character];
+      case "Chat.List":
+      case "Chat.Sessions": return [];
+      case "Chat.Save":
       case "Ai.WarmUp":
       case "Ai.Cancel": return;
       case "Ai.Chat":
@@ -80,7 +83,15 @@ function Scene() {
         initialPercent: 0, initialReveal: null, onSettingsChange() {}, onClose() {},
         onProgress() {}, onOpenExcerpts() {}, onOpenSearch() {},
       }),
-      React.createElement(ChatPanel, { target: chatTarget, onClose: () => setChatTarget(null) }),
+      React.createElement(ChatPanel, {
+        open: Boolean(chatTarget),
+        target: chatTarget,
+        books: [],
+        onClose: () => setChatTarget(null),
+        onBack: () => setChatTarget(null),
+        onOpenTarget: (next) => setChatTarget(next),
+        onOpenAsk() {},
+      }),
       React.createElement(LookupPanel, { request: lookup, onClose() {} }),
     ),
   );

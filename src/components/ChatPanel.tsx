@@ -113,6 +113,7 @@ export default function ChatPanel({
   onOpenAsk,
 }: Props) {
   const streamsRef = useRef<Map<string, ChatStream>>(new Map());
+  const clearingRef = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
@@ -258,7 +259,7 @@ export default function ChatPanel({
 
   const send = async () => {
     const question = input.trim();
-    if (!question || !target || streamsRef.current.has(key) || !open) return;
+    if (!question || !target || streamsRef.current.has(key) || clearingRef.current === key || !open) return;
     const sendKey = key;
     const sendTarget = target;
     const turnId = crypto.randomUUID();
@@ -318,7 +319,7 @@ export default function ChatPanel({
 
   const clearMemory = async () => {
     // 最小且可靠的清除策略：本轮未结束时禁止清除，迟到回复仍能正常落回历史。
-    if (!target || streamsRef.current.has(key)) return;
+    if (!target || streamsRef.current.has(key) || clearingRef.current === key) return;
     if (!confirmClear) {
       setConfirmClear(true);
       clearConfirmTimer();
@@ -330,11 +331,19 @@ export default function ChatPanel({
     }
     clearConfirmTimer();
     setConfirmClear(false);
-    // ForgetSession 在 Go 侧同时清掉 Agent 记忆和落库历史。
-    await Ai.forgetSession(key).catch(() => {});
-    setMessages([]);
-    setStreamText("");
-    setToolStatus("");
+    const clearKey = key;
+    clearingRef.current = clearKey;
+    try {
+      // ForgetSession 在 Go 侧同时清掉 Agent 记忆和落库历史。
+      await Ai.forgetSession(clearKey).catch(() => {});
+      if (keyRef.current === clearKey) {
+        setMessages([]);
+        setStreamText("");
+        setToolStatus("");
+      }
+    } finally {
+      if (clearingRef.current === clearKey) clearingRef.current = null;
+    }
   };
 
   const openCharacters = (book: LibraryBook) => {

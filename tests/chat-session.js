@@ -7,6 +7,7 @@ import "../src/styles.css";
 const listeners = new Map();
 const calls = [];
 const turns = [];
+const storedMessages = new Map();
 let deferForget = false;
 let finishForget;
 window.mygo = {
@@ -22,8 +23,27 @@ window.mygo = {
       case "Ai.Chat":
         return new Promise((resolve, reject) => turns.push({ input: args[0], resolve, reject }));
       case "Ai.ForgetSession":
-        if (deferForget) return new Promise((resolve) => { finishForget = resolve; });
+        if (deferForget) {
+          return new Promise((resolve) => {
+            finishForget = () => {
+              storedMessages.delete(args[0]);
+              resolve();
+            };
+          });
+        }
+        storedMessages.delete(args[0]);
         return;
+      case "Chat.List":
+        return [...(storedMessages.get(args[0]) ?? [])];
+      case "Chat.Save": {
+        const row = { id: crypto.randomUUID(), ...args[0], createdAt: Date.now() };
+        const list = storedMessages.get(args[0].sessionKey) ?? [];
+        list.push(row);
+        storedMessages.set(args[0].sessionKey, list);
+        return row;
+      }
+      case "Chat.Sessions":
+        return [];
       case "Ai.Cancel":
       case "Ai.WarmUp": return;
       default: throw new Error(`未声明的测试调用：${method}`);
@@ -64,7 +84,15 @@ function target(id) {
   };
 }
 function renderTarget(value) {
-  flushSync(() => root.render(React.createElement(ChatPanel, { target: value, onClose() {} })));
+  flushSync(() => root.render(React.createElement(ChatPanel, {
+    open: Boolean(value),
+    target: value,
+    books: [],
+    onClose() {},
+    onBack() {},
+    onOpenTarget() {},
+    onOpenAsk() {},
+  })));
 }
 function textarea() {
   const element = document.querySelector(".chat-drawer textarea");

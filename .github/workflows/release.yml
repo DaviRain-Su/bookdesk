@@ -33,7 +33,6 @@ jobs:
         run: CGO_ENABLED=1 go run github.com/egoist/mygo/cmd/mygo build -platform darwin/universal .
 
       - name: 可选 Apple Developer ID 签名与公证
-        if: ${{ secrets.APPLE_SIGNING_CERT_P12 != '' && secrets.APPLE_SIGNING_CERT_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
         env:
           APPLE_SIGNING_CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
           APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
@@ -43,6 +42,10 @@ jobs:
           APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
         run: |
           set -euo pipefail
+          if [ -z "${APPLE_SIGNING_CERT_P12:-}" ] || [ -z "${APPLE_SIGNING_CERT_PASSWORD:-}" ] || [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "未配置 Apple Developer ID 签名 Secrets，跳过签名与公证。"
+            exit 0
+          fi
           KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
           KEYCHAIN_PASS="bookdesk-ci-keychain"
           CERT_PATH="$RUNNER_TEMP/signing-cert.p12"
