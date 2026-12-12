@@ -23,12 +23,14 @@
 
 :root[data-theme="dark"] .stat,
 :root[data-theme="dark"] .pill-button,
-:root[data-theme="dark"] .board-title,
 :root[data-theme="dark"] .toolbar,
-:root[data-theme="dark"] .sidebar,
 :root[data-theme="dark"] .zoom-bar,
 :root[data-theme="dark"] .toast {
   background: rgba(30, 32, 28, 0.92);
+}
+
+:root[data-theme="dark"] .board-kind {
+  background: var(--card);
 }
 
 :root[data-theme="dark"] .board-menu,
@@ -43,7 +45,12 @@
 :root[data-theme="dark"] .selection-popover,
 :root[data-theme="dark"] .comment-popover,
 :root[data-theme="dark"] .explain-popover,
-:root[data-theme="dark"] .hover-popover {
+:root[data-theme="dark"] .hover-popover,
+:root[data-theme="dark"] .book-picker-dialog,
+:root[data-theme="dark"] .book-edit-dialog,
+:root[data-theme="dark"] .shelf-popover,
+:root[data-theme="dark"] .shelf-boards-menu,
+:root[data-theme="dark"] .shelf-more-menu {
   background: rgba(30, 32, 28, 0.97);
 }
 
@@ -78,14 +85,110 @@
   border-color: #2f4358;
 }
 
+:root[data-theme="dark"] .excerpt-to-board,
 :root[data-theme="dark"] .excerpt-share,
 :root[data-theme="dark"] .excerpt-delete {
   background: rgba(34, 36, 32, 0.92);
 }
 
-:root[data-theme="dark"] .library-search,
-:root[data-theme="dark"] .library-sort {
+:root[data-theme="dark"] .excerpts-search-input,
+:root[data-theme="dark"] .excerpts-book-select,
+:root[data-theme="dark"] .book-edit-input {
   background: var(--bg-elevated);
   color: var(--ink);
   border-color: var(--border);
+}
+
+:root[data-theme="dark"] .canvas-minimap {
+  background: rgba(30, 32, 28, 0.92) !important;
+  border-color: var(--border) !important;
+}
+
+:root[data-theme="dark"] .section-frame {
+  background: rgba(54, 56, 50, 0.32);
+  border-color: rgba(155, 152, 140, 0.34);
+}
+
+:root[data-theme="dark"] .section-frame.tone-moss {
+  background: rgba(45, 84, 65, 0.24);
+  border-color: rgba(82, 164, 125, 0.38);
+}
+
+:root[data-theme="dark"] .section-frame.tone-slate {
+  background: rgba(44, 66, 90, 0.28);
+  border-color: rgba(108, 150, 192, 0.38);
+}
+
+:root[data-theme="dark"] .section-frame.tone-amber {
+  background: rgba(96, 73, 38, 0.26);
+  border-color: rgba(196, 155, 92, 0.38);
+}
+
+:root[data-theme="dark"] .section-frame.tone-plum {
+  background: rgba(74, 58, 102, 0.28);
+  border-color: rgba(152, 128, 194, 0.38);
+}
+
+:root[data-theme="dark"] .section-frame.is-selected {
+  border-color: var(--accent);
+}
+
+:root[data-theme="dark"] .library-toolbar {
+  background: rgba(20, 21, 19, 0.9);
+}
+
+:root[data-theme="dark"] .library-status-group {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+:root[data-theme="dark"] .library-search-input,
+:root[data-theme="dark"] .library-sort-select,
+:root[data-theme="dark"] .library-layout-switch,
+:root[data-theme="dark"] .library-col-tab {
+  background: var(--bg-elevated);
+  color: var(--ink);
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] .library-col-tab.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #101914;
+}
+
+:root[data-theme="dark"] .library-col-tab.is-active span {
+  color: rgba(16, 25, 20, 0.78);
+}
+
+:root[data-theme="dark"] .continue-card-foot,
+:root[data-theme="dark"] .board-menu-section + .board-menu-section {
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] .continue-btn-read:hover,
+:root[data-theme="dark"] .shelf-hover-primary:hover {
+  background: rgba(82, 164, 125, 0.26);
+}
+
+:root[data-theme="dark"] .shelf-card-hoverbar {
+  background: rgba(28, 30, 26, 0.94);
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] .shelf-meta-col,
+:root[data-theme="dark"] .shelf-list-col {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+:root[data-theme="dark"] .shelf-list-row:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+:root[data-theme="dark"] .book-picker-item.is-active,
+:root[data-theme="dark"] .book-picker-item:hover {
+  border-color: rgba(82, 164, 125, 0.45);
+}
+
+:root[data-theme="dark"] .library-batch-bar {
+  border-color: rgba(82, 164, 125, 0.4);
 }

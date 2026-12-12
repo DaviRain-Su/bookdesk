@@ -83,4 +83,23 @@ func TestBookCollectionsAndBoardFolders(t *testing.T) {
 			t.Fatalf("folder not cleared: %+v", b)
 		}
 	}
+
+	// 画布列表回传去重后的 bookIds，供书架「所在画布」联动。
+	first.NodesJSON = `[{"id":"n1","type":"book","data":{"bookId":"book-a"}},{"id":"n2","type":"text","data":{"bookId":"ignored"}},{"id":"n3","type":"book","data":{"bookId":"book-a"}},{"id":"n4","type":"book","data":{"bookId":"book-b"}}]`
+	if err := (Board{}).Save(ctx, first); err != nil {
+		t.Fatalf("Save board with books: %v", err)
+	}
+	boards, err = (Board{}).List(ctx)
+	if err != nil {
+		t.Fatalf("List boards after save: %v", err)
+	}
+	var withBooks *BoardSummary
+	for i := range boards {
+		if boards[i].ID == first.ID {
+			withBooks = &boards[i]
+		}
+	}
+	if withBooks == nil || len(withBooks.BookIDs) != 2 || withBooks.BookIDs[0] != "book-a" || withBooks.BookIDs[1] != "book-b" {
+		t.Fatalf("unexpected board bookIds: %+v", withBooks)
+	}
 }

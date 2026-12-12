@@ -28,6 +28,8 @@ test("app escape and reader shortcuts forward out of EPUB iframe", () => {
   expect(shouldForwardAppKey(key("Escape"))).toBe(true);
   expect(shouldForwardAppKey(key("f", { metaKey: true }))).toBe(true);
   expect(shouldForwardAppKey(key("F", { ctrlKey: true }))).toBe(true);
+  expect(shouldForwardAppKey(key("k", { metaKey: true }))).toBe(true);
+  expect(shouldForwardAppKey(key("K", { ctrlKey: true }))).toBe(true);
   expect(shouldForwardAppKey(key("d", { metaKey: true, shiftKey: true }))).toBe(true);
   expect(shouldForwardAppKey(key("r", { ctrlKey: true, shiftKey: true }))).toBe(true);
   expect(shouldForwardAppKey(key("f", { metaKey: true, shiftKey: true }))).toBe(true);

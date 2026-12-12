@@ -32,12 +32,20 @@ export function parseNodes(json: string | null | undefined): Node[] {
       if (typeof n.id !== "string") continue;
       const position = n.position as { x?: unknown; y?: unknown } | undefined;
       if (!position) continue;
+      const type = typeof n.type === "string" ? n.type : "text";
+      const zIndex =
+        typeof n.zIndex === "number"
+          ? n.zIndex
+          : type === "section"
+            ? -1
+            : undefined;
       out.push({
         id: n.id,
-        type: typeof n.type === "string" ? n.type : "text",
+        type,
         position: { x: Number(position.x) || 0, y: Number(position.y) || 0 },
         data: (n.data as Record<string, unknown>) ?? {},
         style: (n.style as Node["style"]) ?? undefined,
+        ...(zIndex !== undefined ? { zIndex } : {}),
       });
     }
     return out;
@@ -95,13 +103,23 @@ function persistedData(data: Record<string, unknown>): Record<string, unknown> {
 
 export function serializeNodes(nodes: Node[]): string {
   return JSON.stringify(
-    nodes.map((n) => ({
-      id: n.id,
-      type: n.type,
-      position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
-      data: persistedData(n.data),
-      style: n.style,
-    })),
+    nodes.map((n) => {
+      let style = n.style;
+      if (n.type === "section") {
+        const cur = (n.style ?? {}) as { width?: number; height?: number };
+        const width = Math.round(Number(n.width ?? n.measured?.width ?? cur.width ?? 520));
+        const height = Math.round(Number(n.height ?? n.measured?.height ?? cur.height ?? 380));
+        style = { ...cur, width, height };
+      }
+      return {
+        id: n.id,
+        type: n.type,
+        position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
+        data: persistedData(n.data),
+        style,
+        ...(n.type === "section" ? { zIndex: -1 } : {}),
+      };
+    }),
   );
 }
 

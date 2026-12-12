@@ -262,42 +262,54 @@ await check("阅读设置和进度在卸载前保存最后一次改动", async (
 
 await check("从书架打开单本书阅读时关闭的抽屉不可聚焦且不会滚出设置面板", async () => {
   await mountApp();
-  const drawers = [...document.querySelectorAll(".drawer")];
-  assert(drawers.length >= 6, "未渲染预期抽屉");
-  for (const drawer of drawers) {
-    assert(drawer.inert === true, "关闭的抽屉未设置 inert");
-    assert(getComputedStyle(drawer).visibility === "hidden", "关闭的抽屉仍保持可见");
-  }
   assert(document.documentElement.scrollWidth <= window.innerWidth, "存在横向溢出");
 
   clicked('button[title="书架"]');
-  const libraryDrawer = document.querySelector(".drawer.is-open");
-  assert(libraryDrawer && !libraryDrawer.inert, "打开的书架抽屉不可交互");
-  assert(getComputedStyle(libraryDrawer).visibility === "visible", "打开的书架抽屉不可见");
+  await until(() => document.querySelector(".library-layer.is-open .library-open"), "打开全幅书架视图");
+  const libraryLayer = document.querySelector(".library-layer.is-open");
+  assert(libraryLayer && !libraryLayer.inert, "打开的书架视图不可交互");
+  assert(getComputedStyle(libraryLayer).visibility === "visible", "打开的书架视图不可见");
 
-  const openBookButton = libraryDrawer.querySelector(".library-open");
+  const deskLayer = document.querySelector(".desk-layer");
+  assert(deskLayer?.inert === true && deskLayer.getAttribute("aria-hidden") === "true", "书架打开时底层画布未 inert");
+
+  const openBookButton = libraryLayer.querySelector(".library-open");
   assert(openBookButton, "找不到书架里的书");
   openBookButton.focus();
   clicked(".library-open");
   await until(() => document.querySelector(".reader-overlay"), "进入全屏阅读");
   await frame();
 
-  const deskLayer = document.querySelector(".desk-layer");
   assert(deskLayer?.inert === true && deskLayer.getAttribute("aria-hidden") === "true", "全屏阅读时底层画布未 inert");
+  assert(libraryLayer.inert === true && libraryLayer.getAttribute("aria-hidden") === "true", "全屏阅读时底层书架未 inert");
   const settingsDrawer = document.querySelector(".settings-drawer");
-  assert(settingsDrawer && !settingsDrawer.classList.contains("is-open"), "打开书时错误弹出了设置面板");
-  assert(settingsDrawer.inert === true, "未打开的设置面板缺少 inert");
+  assert(!settingsDrawer || (!settingsDrawer.classList.contains("is-open") && settingsDrawer.inert === true), "打开书时错误弹出了设置面板");
+  for (const drawer of document.querySelectorAll(".drawer:not(.is-open)")) {
+    assert(drawer.inert === true, "关闭的抽屉未设置 inert");
+    assert(getComputedStyle(drawer).visibility === "hidden", "关闭的抽屉仍保持可见");
+  }
   assert(window.scrollX === 0 && document.documentElement.scrollLeft === 0, "根视口发生横向滚动");
   assert(document.documentElement.scrollWidth <= window.innerWidth, "阅读时根视口出现横向溢出");
 
   const backButton = document.querySelector(".reader-back");
-  assert(backButton, "找不到返回书桌按钮");
+  assert(backButton, "找不到返回书架按钮");
   const backRect = backButton.getBoundingClientRect();
-  assert(backRect.left >= 0 && backRect.right <= window.innerWidth, "返回书桌按钮被滚出视口");
+  assert(backRect.left >= 0 && backRect.right <= window.innerWidth, "返回按钮被滚出视口");
 
   clicked(".reader-back");
-  await until(() => !document.querySelector(".reader-overlay"), "点击书桌按钮退出全屏阅读");
-  assert(deskLayer.inert === false, "退出阅读后底层画布未恢复交互");
+  await until(() => !document.querySelector(".reader-overlay"), "点击返回按钮退出全屏阅读");
+  assert(libraryLayer.inert === false, "退出阅读后书架未恢复交互");
+
+  clicked(".board-title");
+  await until(() => !libraryLayer.classList.contains("is-open"), "切回当前画布");
+  assert(deskLayer.inert === false, "切回画布后底层画布未恢复交互");
+
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }));
+  await until(() => document.querySelector(".book-picker-dialog"), "⌘K 打开快速选书浮层");
+  const picker = document.querySelector(".book-picker-dialog");
+  assert(picker && picker.textContent.includes("测试书"), "快速选书浮层未列出书籍");
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  await until(() => !document.querySelector(".book-picker-dialog"), "Esc 关闭快速选书浮层");
 });
 
 reset();

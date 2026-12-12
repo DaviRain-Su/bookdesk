@@ -1,6 +1,8 @@
 import { memo, useEffect, useRef, useState } from "react";
 import {
+  BookOpen,
   BookPlus,
+  Frame,
   Hand,
   Image as ImageIcon,
   Library,
@@ -21,7 +23,9 @@ interface Props {
   onSelect: (tool: Tool) => void;
   onAddTextCard: () => void;
   onAddImageCard: () => void;
+  onAddSection: () => void;
   onAddBook: () => void;
+  onPickBook: () => void;
   onOpenLibrary: () => void;
   onFitView: () => void;
   onCreateBoard: () => void;
@@ -43,7 +47,9 @@ const Toolbar = memo(function Toolbar({
   onSelect,
   onAddTextCard,
   onAddImageCard,
+  onAddSection,
   onAddBook,
+  onPickBook,
   onOpenLibrary,
   onFitView,
   onCreateBoard,
@@ -93,6 +99,13 @@ const Toolbar = memo(function Toolbar({
       ))}
       <div className="tool-sep" />
       <button
+        className="tool"
+        title="分组框（框选卡片后可一键包裹）"
+        onClick={onAddSection}
+      >
+        <Frame size={17} strokeWidth={1.8} />
+      </button>
+      <button
         className={`tool ${diagramOpen ? "is-active" : ""}`}
         title="画一张动态图解"
         aria-pressed={diagramOpen}
@@ -111,9 +124,13 @@ const Toolbar = memo(function Toolbar({
         </button>
         {moreOpen ? (
           <div className="tool-more-menu" role="menu">
+            <button role="menuitem" onClick={() => run(onPickBook)}>
+              <BookOpen size={15} />
+              从书架放入…
+            </button>
             <button role="menuitem" onClick={() => run(onAddBook)}>
               <BookPlus size={15} />
-              添加书籍…
+              导入新书…
             </button>
             <button role="menuitem" onClick={() => run(onGenerateImage)}>
               <Sparkles size={15} />
@@ -121,7 +138,7 @@ const Toolbar = memo(function Toolbar({
             </button>
             <button role="menuitem" onClick={() => run(onOpenLibrary)}>
               <Library size={15} />
-              打开书架
+              前往书架
             </button>
             <button role="menuitem" onClick={() => run(onFitView)}>
               <Maximize2 size={15} />

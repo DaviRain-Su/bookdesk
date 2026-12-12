@@ -526,6 +526,77 @@ func setBookCollection(bookID, collection string) error {
 	return err
 }
 
+func scanBookRow(row []any) Book {
+	return Book{
+		ID:           asString(row[0]),
+		Title:        asString(row[1]),
+		Author:       asOptString(row[2]),
+		Language:     asOptString(row[3]),
+		CoverRelPath: asOptString(row[4]),
+		EpubRelPath:  asString(row[5]),
+		Collection:   asOptString(row[6]),
+		ImportedAt:   asInt(row[7]),
+	}
+}
+
+func updateBookMeta(input UpdateBookInput) (*Book, error) {
+	if !isSafeID(input.ID) {
+		return nil, fmt.Errorf("无效的书籍 ID")
+	}
+	title := strings.TrimSpace(input.Title)
+	if title == "" {
+		return nil, fmt.Errorf("书名不能为空")
+	}
+	d, err := db()
+	if err != nil {
+		return nil, err
+	}
+	var author any
+	if input.Author != nil {
+		if trimmed := strings.TrimSpace(*input.Author); trimmed != "" {
+			author = trimmed
+		}
+	}
+	var collection any
+	if input.Collection != nil {
+		if trimmed := strings.TrimSpace(*input.Collection); trimmed != "" {
+			collection = trimmed
+		}
+	}
+	rows, err := d.Query(context.Background(),
+		"UPDATE books SET title = ?, author = ?, collection = ? WHERE id = ? RETURNING id, title, author, language, cover_rel_path, epub_rel_path, collection, imported_at",
+		title, author, collection, input.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows.Values) == 0 {
+		return nil, fmt.Errorf("找不到这本书")
+	}
+	book := scanBookRow(rows.Values[0])
+	return &book, nil
+}
+
+func setBookCoverPath(bookID string, coverRelPath *string) (*Book, error) {
+	if !isSafeID(bookID) {
+		return nil, fmt.Errorf("无效的书籍 ID")
+	}
+	d, err := db()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.Query(context.Background(),
+		"UPDATE books SET cover_rel_path = ? WHERE id = ? RETURNING id, title, author, language, cover_rel_path, epub_rel_path, collection, imported_at",
+		optStringArg(coverRelPath), bookID)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows.Values) == 0 {
+		return nil, fmt.Errorf("找不到这本书")
+	}
+	book := scanBookRow(rows.Values[0])
+	return &book, nil
+}
+
 // ---------- chapters ----------
 
 type ChapterRow struct {
@@ -1436,12 +1507,46 @@ func allChapters(bookID string) ([]ChapterRangeRow, error) {
 
 // ---------- boards ----------
 
+// extractBoardBookIDs 从画布节点 JSON 中提取去重后的书籍 ID 列表，供书架展示「所在画布」联动。
+func extractBoardBookIDs(nodesJSON string) []string {
+	trimmed := strings.TrimSpace(nodesJSON)
+	if trimmed == "" || trimmed == "[]" || !strings.Contains(trimmed, "bookId") {
+		return []string{}
+	}
+	var raw []struct {
+		Type string `json:"type"`
+		Data struct {
+			BookID string `json:"bookId"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
+		return []string{}
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, n := range raw {
+		if n.Type != "book" {
+			continue
+		}
+		id := strings.TrimSpace(n.Data.BookID)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
 func listBoards() ([]BoardSummary, error) {
 	d, err := db()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := d.Query(context.Background(), "SELECT id, name, folder, updated_at FROM whiteboards ORDER BY updated_at DESC")
+	rows, err := d.Query(context.Background(), "SELECT id, name, folder, updated_at, nodes_json FROM whiteboards ORDER BY updated_at DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -1451,6 +1556,7 @@ func listBoards() ([]BoardSummary, error) {
 			ID:        asString(row[0]),
 			Name:      asString(row[1]),
 			Folder:    asOptString(row[2]),
+			BookIDs:   extractBoardBookIDs(asString(row[4])),
 			UpdatedAt: asInt(row[3]),
 		})
 	}
@@ -1523,7 +1629,7 @@ func renameBoard(id, name string, updatedAt int64) (*BoardSummary, error) {
 		return nil, err
 	}
 	rows, err := d.Query(context.Background(),
-		"UPDATE whiteboards SET name = ?, updated_at = ? WHERE id = ? RETURNING id, name, folder, updated_at",
+		"UPDATE whiteboards SET name = ?, updated_at = ? WHERE id = ? RETURNING id, name, folder, updated_at, nodes_json",
 		name, updatedAt, id)
 	if err != nil {
 		return nil, err
@@ -1536,6 +1642,7 @@ func renameBoard(id, name string, updatedAt int64) (*BoardSummary, error) {
 		ID:        asString(row[0]),
 		Name:      asString(row[1]),
 		Folder:    asOptString(row[2]),
+		BookIDs:   extractBoardBookIDs(asString(row[4])),
 		UpdatedAt: asInt(row[3]),
 	}, nil
 }

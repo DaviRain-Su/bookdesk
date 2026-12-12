@@ -33,6 +33,45 @@ func TestReaderAuthoredAskCardStaysANote(t *testing.T) {
 	}
 }
 
+func TestHighlightCommentIncludedInBookShare(t *testing.T) {
+	bookID := "book-comment"
+	book := Book{ID: bookID, Title: "注释测试书"}
+	hl := Highlight{
+		ID:      "h1",
+		BookID:  bookID,
+		Text:    "大江东去",
+		Color:   "green",
+		Comment: strPtr("划线里写的想法"),
+		Location: BookLocation{
+			BookID:    bookID,
+			PageLabel: strPtr("第一回"),
+		},
+		CreatedAt: 10,
+	}
+	card := Card{
+		ID:           "c1",
+		Type:         "text",
+		Quote:        strPtr("大江东去"),
+		Body:         strPtr("画布卡片补充"),
+		SourceBookID: &bookID,
+		CreatedAt:    11,
+	}
+	items := collectShareItems(book, []Highlight{hl}, []Card{card})
+	if len(items) != 1 {
+		t.Fatalf("expected 1 share item, got %d", len(items))
+	}
+	if !strings.Contains(items[0].Note, "划线里写的想法") || !strings.Contains(items[0].Note, "画布卡片补充") {
+		t.Fatalf("expected both highlight comment and card note, got %q", items[0].Note)
+	}
+	// 相同评论不重复拼接
+	dupCard := card
+	dupCard.Body = strPtr("划线里写的想法")
+	itemsDup := collectShareItems(book, []Highlight{hl}, []Card{dupCard})
+	if itemsDup[0].Note != "划线里写的想法" {
+		t.Fatalf("expected deduplicated note, got %q", itemsDup[0].Note)
+	}
+}
+
 func TestAICardOriginRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	resetTestDB()

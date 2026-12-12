@@ -1,6 +1,7 @@
 @import "./styles/base.css";
 @import "./styles/chrome.css";
 @import "./styles/canvas.css";
+@import "./styles/library.css";
 @import "./styles/reader.css";
 @import "./styles/drawers.css";
 @import "./styles/popovers.css";

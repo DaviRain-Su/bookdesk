@@ -54,8 +54,51 @@
   background: #ffe9a3;
 }
 
+.workspace-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  -webkit-app-region: no-drag;
+}
+
+.workspace-tab {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 540;
+  color: var(--ink-2);
+  flex: 0 0 auto;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.workspace-tab:hover {
+  background: rgba(36, 81, 61, 0.06);
+  color: var(--ink);
+}
+
+.workspace-tab.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.workspace-count {
+  font-size: 11px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-tab.is-active .workspace-count {
+  color: var(--accent);
+}
+
 .board-name {
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.01em;
   white-space: nowrap;
@@ -77,13 +120,30 @@
   min-width: 0;
 }
 
+.board-title-group {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: 8px;
+  transition: background 120ms ease;
+}
+
+.board-title-group.is-active {
+  background: rgba(36, 81, 61, 0.06);
+}
+
+.board-title-group:hover,
+.board-title-group.is-open {
+  background: rgba(36, 81, 61, 0.08);
+}
+
 .board-title {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
-  margin-left: -6px;
-  padding: 4px 8px 4px 6px;
+  height: 32px;
+  padding: 0 8px;
   border-radius: 8px;
   background: transparent;
   color: inherit;
@@ -91,9 +151,19 @@
   cursor: pointer;
 }
 
-.board-title:hover,
-.board-title.is-open {
-  background: rgba(36, 81, 61, 0.06);
+.board-caret-btn {
+  width: 24px;
+  height: 28px;
+  margin-right: 2px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+}
+
+.board-caret-btn:hover {
+  background: rgba(36, 81, 61, 0.1);
+  color: var(--ink);
 }
 
 .board-chevron {
@@ -104,9 +174,9 @@
 .board-menu {
   position: absolute;
   top: calc(100% + 8px);
-  left: -6px;
+  left: 0;
   z-index: 40;
-  width: 262px;
+  width: 286px;
   padding: 6px;
   background: #fff;
   border: 1px solid var(--border);
@@ -114,11 +184,42 @@
   box-shadow: var(--shadow-float);
 }
 
+.board-menu-list {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.board-menu-section + .board-menu-section {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #f0ede5;
+}
+
+.board-menu-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px 3px;
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--ink-3);
+}
+
+.board-menu-group-count {
+  margin-left: auto;
+  font-size: 10.5px;
+}
+
 .board-menu-head {
   padding: 6px 8px 4px;
   font-size: 11px;
   letter-spacing: 0.08em;
   color: var(--ink-3);
+}
+
+.board-menu-entry {
+  display: flex;
+  flex-direction: column;
 }
 
 .board-menu-row {
@@ -172,13 +273,76 @@
   color: var(--ink-3);
 }
 
-.board-menu-action:hover:not(:disabled) {
+.board-menu-action:hover:not(:disabled),
+.board-menu-action.is-active {
   background: rgba(36, 81, 61, 0.1);
   color: var(--ink);
 }
 
 .board-menu-action:disabled {
   opacity: 0.35;
+}
+
+.board-menu-move {
+  margin: 4px 4px 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+}
+
+.board-menu-move-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.board-menu-move-chips button {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--ink-2);
+  background: var(--card);
+}
+
+.board-menu-move-chips button:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.board-menu-move-chips button.is-active {
+  background: var(--accent-soft);
+  border-color: #c6dbcd;
+  color: var(--accent);
+}
+
+.board-menu-move-new {
+  display: flex;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.board-menu-move-new input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11.5px;
+  background: var(--card);
+  color: var(--ink);
+}
+
+.board-menu-move-new button {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
 }
 
 .board-menu-input {

@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
+  MiniMap,
   ReactFlow,
   ReactFlowProvider,
   SelectionMode,
@@ -16,20 +17,27 @@ import {
   type Viewport,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { BookPlus, Library, Maximize2, Minus, Plus, Redo2, Undo2 } from "lucide-react";
+import { BookPlus, Library, Map as MapIcon, Maximize2, Minus, Plus, Redo2, Undo2 } from "lucide-react";
 import BookNode from "./nodes/BookNode";
 import TextNode from "./nodes/TextNode";
 import ImageNode from "./nodes/ImageNode";
 import CharacterNode from "./nodes/CharacterNode";
 import DiagramNode from "./nodes/DiagramNode";
-import { ActiveBookContext } from "./ActiveBookContext";
+import SectionNode from "./nodes/SectionNode";
+import { ActiveBookContext, BookCardSettingsContext } from "./ActiveBookContext";
 import type { Tool } from "./Toolbar";
-import { Board, Characters, Notes, type ImportedNote } from "../mygo";
+import { Board, Characters, Notes, type ImportedNote, type ReadingSettings } from "../mygo";
 import type { BookLocation } from "../types";
 import type { DiagramBookRef } from "../lib/diagram/generate";
 import type { DiagramScript } from "../lib/diagram/types";
 import { parseEdges, parseNodes, serializeEdges, serializeNodes, type BoardMeta } from "../lib/board";
 import { createBoardHistory, type BoardSnapshot } from "../lib/boardHistory";
+import {
+  computeWrapSectionBounds,
+  DEFAULT_SECTION_HEIGHT,
+  DEFAULT_SECTION_WIDTH,
+  findContainedNodeIds,
+} from "../lib/sectionFrame";
 import { asAiCardMode, findExcerptNode, planAiCardLink } from "../lib/aiCard";
 import { emitBookdesk, onBookdesk } from "../lib/events";
 import { imageSrc } from "../lib/library";
@@ -44,6 +52,7 @@ const nodeTypes = {
   image: ImageNode,
   character: CharacterNode,
   diagram: DiagramNode,
+  section: SectionNode,
 };
 
 const FIT_VIEW_OPTIONS = { padding: 0.25 } as const;
@@ -52,16 +61,45 @@ const PRO_OPTIONS = { hideAttribution: true } as const;
 const DEFAULT_EDGE_OPTIONS = { type: "default" } as const;
 const DELETE_KEY_CODE = ["Backspace", "Delete"];
 
+const MINIMAP_PREF_KEY = "bookdesk.canvas.minimap";
+
+function loadMiniMapPref(): boolean {
+  try {
+    return window.localStorage.getItem(MINIMAP_PREF_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function miniMapNodeColor(node: Node, darkMode: boolean): string {
+  switch (node.type) {
+    case "section":
+      return darkMode ? "rgba(82, 164, 125, 0.2)" : "rgba(47, 107, 82, 0.14)";
+    case "book":
+      return darkMode ? "#52a47d" : "#2f6b52";
+    case "diagram":
+      return darkMode ? "#5e85ad" : "#4b6f94";
+    case "character":
+      return darkMode ? "#b88a54" : "#a87a42";
+    default:
+      return darkMode ? "#4c5047" : "#c7c1b4";
+  }
+}
+
 const ZoomBar = memo(function ZoomBar({
   canUndo,
   canRedo,
+  showMiniMap,
   onUndo,
   onRedo,
+  onToggleMiniMap,
 }: {
   canUndo: boolean;
   canRedo: boolean;
+  showMiniMap: boolean;
   onUndo: () => void;
   onRedo: () => void;
+  onToggleMiniMap: () => void;
 }) {
   const { zoom } = useViewport();
   const { zoomIn, zoomOut, fitView } = useReactFlow();
@@ -101,6 +139,15 @@ const ZoomBar = memo(function ZoomBar({
       >
         <Maximize2 size={14} />
       </button>
+      <button
+        className={`zoom-button ${showMiniMap ? "is-active" : ""}`}
+        onClick={onToggleMiniMap}
+        title={showMiniMap ? "隐藏小地图" : "显示小地图"}
+        aria-label={showMiniMap ? "隐藏小地图" : "显示小地图"}
+        aria-pressed={showMiniMap}
+      >
+        <MapIcon size={14} />
+      </button>
     </div>
   );
 });
@@ -114,14 +161,22 @@ interface Props {
   hasStoredViewport: boolean;
   hasBooks: boolean;
   darkMode?: boolean;
+  readerSettings?: ReadingSettings;
   onAddBook: () => void;
   onOpenLibrary: () => void;
   onSaveError: (message: string) => void;
 }
 
 function nodeSize(node: Node): { width: number; height: number } {
+  const style = node.style as { width?: number; height?: number } | undefined;
+  if (node.type === "section") {
+    return {
+      width: Number(node.measured?.width ?? node.width ?? style?.width ?? DEFAULT_SECTION_WIDTH),
+      height: Number(node.measured?.height ?? node.height ?? style?.height ?? DEFAULT_SECTION_HEIGHT),
+    };
+  }
   const width = Number(
-    (node.style as { width?: number } | undefined)?.width ??
+    style?.width ??
       (node.type === "book" ? 640 : node.type === "diagram" ? 540 : 320),
   );
   const height =
@@ -137,7 +192,7 @@ function nodeSize(node: Node): { width: number; height: number } {
   return { width, height };
 }
 
-/** 新卡片避开已有卡片，向下寻找空位。 */
+/** 新卡片避开已有卡片，向下寻找空位（忽略背景分组框）。 */
 function findFreePosition(
   nodes: Node[],
   base: { x: number; y: number },
@@ -146,6 +201,7 @@ function findFreePosition(
   let position = { ...base };
   for (let attempt = 0; attempt < 24; attempt += 1) {
     const collides = nodes.some((node) => {
+      if (node.type === "section") return false;
       const s = nodeSize(node);
       return (
         node.position.x < position.x + size.width &&
@@ -169,6 +225,7 @@ function BoardCanvas({
   hasStoredViewport,
   hasBooks,
   darkMode,
+  readerSettings,
   onAddBook,
   onOpenLibrary,
   onSaveError,
@@ -473,9 +530,42 @@ function BoardCanvas({
     persistNode(node);
   }, [persistNode, screenToFlowPosition, setNodes]);
 
+  const addSection = useCallback(() => {
+    const selected = nodesRef.current.filter((n) => n.selected && n.type !== "section");
+    const wrapped = computeWrapSectionBounds(selected, nodeSize);
+    const center = screenToFlowPosition({
+      x: window.innerWidth / 2,
+      y: window.innerHeight / 2,
+    });
+    const rect = wrapped ?? {
+      x: Math.round(center.x - DEFAULT_SECTION_WIDTH / 2),
+      y: Math.round(center.y - DEFAULT_SECTION_HEIGHT / 2),
+      width: DEFAULT_SECTION_WIDTH,
+      height: DEFAULT_SECTION_HEIGHT,
+    };
+    const sectionCount = nodesRef.current.filter((n) => n.type === "section").length;
+    const node: Node = {
+      id: `section-${crypto.randomUUID()}`,
+      type: "section",
+      position: { x: rect.x, y: rect.y },
+      data: { title: `主题分组 ${sectionCount + 1}`, tone: "sand" },
+      style: { width: rect.width, height: rect.height },
+      zIndex: -1,
+      selected: true,
+    };
+    setNodes((nds) => [
+      ...nds.map((n) => (n.selected ? { ...n, selected: false } : n)),
+      node,
+    ]);
+  }, [screenToFlowPosition, setNodes]);
+
   useEffect(() => {
     return onBookdesk("bookdesk:add-text-card", () => addTextCard());
   }, [addTextCard]);
+
+  useEffect(() => {
+    return onBookdesk("bookdesk:add-section", () => addSection());
+  }, [addSection]);
 
   useEffect(() => {
     return onBookdesk("bookdesk:add-book", (detail) => {
@@ -1259,6 +1349,109 @@ function BoardCanvas({
     [scheduleSave],
   );
 
+  const [showMiniMap, setShowMiniMap] = useState<boolean>(() => loadMiniMapPref());
+  const toggleMiniMap = useCallback(() => {
+    setShowMiniMap((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(MINIMAP_PREF_KEY, next ? "1" : "0");
+      } catch {
+        /* 忽略存储异常 */
+      }
+      return next;
+    });
+  }, []);
+
+  // 书架编辑书名或作者后，同步更新当前画布上对应的书卡标题与作者。
+  useEffect(() => {
+    return onBookdesk("bookdesk:book-updated", (detail) => {
+      if (!detail?.bookId) return;
+      setNodes((nds) => {
+        let changed = false;
+        const next = nds.map((n) => {
+          if (n.type !== "book") return n;
+          const data = n.data as { bookId?: string; title?: string; author?: string | null };
+          if (data.bookId !== detail.bookId) return n;
+          if (data.title === detail.title && (data.author ?? null) === detail.author) return n;
+          changed = true;
+          return {
+            ...n,
+            data: { ...data, title: detail.title, author: detail.author },
+          };
+        });
+        return changed ? next : nds;
+      });
+    });
+  }, [setNodes]);
+
+  const sectionDragRef = useRef<{
+    id: string;
+    lastX: number;
+    lastY: number;
+    children: Set<string>;
+  } | null>(null);
+
+  const handleNodeDragStart = useCallback((_: unknown, node: Node) => {
+    if (node.type !== "section") {
+      sectionDragRef.current = null;
+      return;
+    }
+    const contained = findContainedNodeIds(node, nodesRef.current, nodeSize);
+    const unselectedContained = contained.filter(
+      (cid) => !nodesRef.current.find((n) => n.id === cid)?.selected,
+    );
+    sectionDragRef.current = {
+      id: node.id,
+      lastX: node.position.x,
+      lastY: node.position.y,
+      children: new Set(unselectedContained),
+    };
+  }, []);
+
+  const handleNodeDrag = useCallback(
+    (_: unknown, node: Node) => {
+      const drag = sectionDragRef.current;
+      if (!drag || drag.id !== node.id) return;
+      const dx = node.position.x - drag.lastX;
+      const dy = node.position.y - drag.lastY;
+      drag.lastX = node.position.x;
+      drag.lastY = node.position.y;
+      if ((dx === 0 && dy === 0) || drag.children.size === 0) return;
+      setNodes((nds) =>
+        nds.map((n) =>
+          drag.children.has(n.id)
+            ? { ...n, position: { x: n.position.x + dx, y: n.position.y + dy } }
+            : n,
+        ),
+      );
+    },
+    [setNodes],
+  );
+
+  const handleNodeDragStop = useCallback(() => {
+    sectionDragRef.current = null;
+  }, []);
+
+  const cardReaderSettings = useMemo<ReadingSettings | undefined>(() => {
+    if (!readerSettings) return undefined;
+    const theme = darkMode
+      ? "night"
+      : readerSettings.theme === "night"
+        ? "paper"
+        : readerSettings.theme;
+    return {
+      theme,
+      fontSize: 15,
+      lineHeight: 1.8,
+      columnWidth: 640,
+      vertical: false,
+      convert: readerSettings.convert,
+      zen: false,
+      spread: false,
+      fontFamily: readerSettings.fontFamily,
+    };
+  }, [darkMode, readerSettings]);
+
   // 选中的书就是「当前书」；摘录卡据此决定要不要标成「他书」的蓝色。
   const activeBookId = useMemo(() => {
     const book = nodes.find((n) => n.type === "book" && n.selected);
@@ -1273,11 +1466,15 @@ function BoardCanvas({
   return (
     <div className="canvas-wrap">
       <ActiveBookContext.Provider value={activeBookId}>
+      <BookCardSettingsContext.Provider value={cardReaderSettings}>
       <ReactFlow
         nodes={nodes}
         edges={edges}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
+        onNodeDragStart={handleNodeDragStart}
+        onNodeDrag={handleNodeDrag}
+        onNodeDragStop={handleNodeDragStop}
         onConnect={onConnect}
         onBeforeDelete={beforeDelete}
         nodeTypes={nodeTypes}
@@ -1301,13 +1498,26 @@ function BoardCanvas({
           size={1.4}
           color={darkMode ? "#33362f" : "#d8d4c9"}
         />
+        {showMiniMap ? (
+          <MiniMap
+            className="canvas-minimap"
+            position="bottom-right"
+            pannable
+            zoomable
+            nodeColor={(node) => miniMapNodeColor(node, Boolean(darkMode))}
+            maskColor={darkMode ? "rgba(20, 21, 19, 0.58)" : "rgba(245, 244, 240, 0.65)"}
+          />
+        ) : null}
         <ZoomBar
           canUndo={historyState.canUndo}
           canRedo={historyState.canRedo}
+          showMiniMap={showMiniMap}
           onUndo={undoBoard}
           onRedo={redoBoard}
+          onToggleMiniMap={toggleMiniMap}
         />
       </ReactFlow>
+      </BookCardSettingsContext.Provider>
       </ActiveBookContext.Provider>
 
       {recentGraphBatch ? (

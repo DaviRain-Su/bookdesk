@@ -19,11 +19,17 @@ export interface BoardCardSummaryPayload {
 export interface BookdeskEventMap {
   "bookdesk:fit-view": void;
   "bookdesk:add-text-card": void;
+  "bookdesk:add-section": void;
   "bookdesk:highlights-changed": void;
 
   "bookdesk:retry-board-save": { id: string };
   "bookdesk:board-books": { bookIds: string[] };
   "bookdesk:active-book": { bookId: string | null };
+  "bookdesk:book-updated": {
+    bookId: string;
+    title: string;
+    author: string | null;
+  };
   "bookdesk:add-book": {
     bookId: string;
     title: string;

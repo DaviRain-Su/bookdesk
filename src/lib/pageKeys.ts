@@ -33,7 +33,7 @@ export function shouldForwardAppKey(event: KeyboardEvent): boolean {
   if (!(event.metaKey || event.ctrlKey)) return false;
   const key = event.key.toLowerCase();
   if (event.shiftKey) return key === "d" || key === "r" || key === "f";
-  return key === "f";
+  return key === "f" || key === "k";
 }
 
 export function bindPageKeys(

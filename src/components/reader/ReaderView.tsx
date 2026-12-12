@@ -8,6 +8,7 @@ import {
   FileOutput,
   FoldHorizontal,
   Languages,
+  Library,
   LibraryBig,
   List,
   Loader2,
@@ -58,6 +59,8 @@ interface Props {
   onProgress: (progress: ReaderProgress) => void;
   onOpenExcerpts: () => void;
   onOpenSearch: () => void;
+  onOpenBookPicker?: () => void;
+  backLabel?: string;
 }
 
 /** 全屏阅读：一本书占满主区域，和书卡共用同一个 epub.js 引擎。 */
@@ -73,6 +76,8 @@ export default function ReaderView({
   onProgress,
   onOpenExcerpts,
   onOpenSearch,
+  onOpenBookPicker,
+  backLabel = "书桌",
 }: Props) {
   const readerRef = useRef<HTMLElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -281,7 +286,7 @@ export default function ReaderView({
         setFindOpen((v) => !v);
         return;
       }
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       if (settingsOpen) {
         event.preventDefault();
         setSettingsOpen(false);
@@ -313,7 +318,7 @@ export default function ReaderView({
         return;
       }
       // 全局抽屉、查词浮层或弹窗打开时，不直接退出全屏阅读。
-      if (document.querySelector(".drawer.is-open, .lookup-panel, .share-layer")) {
+      if (document.querySelector(".drawer.is-open, .lookup-panel, .share-layer, .book-picker-layer")) {
         return;
       }
       if (settings.zen) {
@@ -352,9 +357,9 @@ export default function ReaderView({
     >
       {settings.zen ? null : (
         <header className="reader-top">
-          <button className="reader-back" onClick={onClose} title="回到书桌（Esc）">
+          <button className="reader-back" onClick={onClose} title={`回到${backLabel}（Esc）`}>
             <ArrowLeft size={16} />
-            <span>书桌</span>
+            <span>{backLabel}</span>
           </button>
           <div className="reader-heading">
             <span className="reader-title">{book.title}</span>
@@ -424,6 +429,21 @@ export default function ReaderView({
             >
               <NotebookText size={16} />
             </button>
+            {onOpenBookPicker ? (
+              <button
+                className="reader-tool"
+                title="切换书籍（⌘K）"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setFindOpen(false);
+                  setTocOpen(false);
+                  setCharactersOpen(false);
+                  onOpenBookPicker();
+                }}
+              >
+                <Library size={16} />
+              </button>
+            ) : null}
             <button
               className="reader-tool"
               title="跨书搜索"

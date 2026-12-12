@@ -14,6 +14,13 @@ type Book struct {
 	ImportedAt   int64   `json:"importedAt"`
 }
 
+type UpdateBookInput struct {
+	ID         string  `json:"id"`
+	Title      string  `json:"title"`
+	Author     *string `json:"author"`
+	Collection *string `json:"collection"`
+}
+
 type ImportError struct {
 	Path    string `json:"path"`
 	Message string `json:"message"`
@@ -86,10 +93,11 @@ type BoardData struct {
 }
 
 type BoardSummary struct {
-	ID        string  `json:"id"`
-	Name      string  `json:"name"`
-	Folder    *string `json:"folder"`
-	UpdatedAt int64   `json:"updatedAt"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Folder    *string  `json:"folder"`
+	BookIDs   []string `json:"bookIds"`
+	UpdatedAt int64    `json:"updatedAt"`
 }
 
 type SearchHit struct {

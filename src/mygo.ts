@@ -60,6 +60,7 @@ export interface BoardSummary {
   id: string;
   name: string;
   folder: string | null;
+  bookIds: string[];
   updatedAt: number;
 }
 
@@ -488,6 +489,13 @@ export interface TestReply {
   message: string;
 }
 
+export interface UpdateBookInput {
+  id: string;
+  title: string;
+  author: string | null;
+  collection: string | null;
+}
+
 /** UpdateCheckResult 是用户手动点击「检查更新」后的版本对比结果。 */
 export interface UpdateCheckResult {
   currentVersion: string;
@@ -522,6 +530,10 @@ export const Library = {
   /** CleanupOrphanImages 清理 images/ 中不再被任何画布节点、卡片、人物或书籍封面的文件。 */
   cleanupOrphanImages(): Promise<CleanupResult> {
     return call("Library.CleanupOrphanImages");
+  },
+  /** ClearCover 移除书籍自定义或原有封面，恢复为纸质排版封面。 */
+  clearCover(bookID: string): Promise<Book> {
+    return call("Library.ClearCover", bookID);
   },
   coverURL(bookID: string): Promise<string> {
     return call("Library.CoverURL", bookID);
@@ -564,6 +576,10 @@ export const Library = {
   pickAndImportFolder(): Promise<ImportFolderResult> {
     return call("Library.PickAndImportFolder");
   },
+  /** PickAndSetCover 选择一张本地图片替换书籍封面；取消选择时返回 nil。 */
+  pickAndSetCover(bookID: string): Promise<Book | null> {
+    return call("Library.PickAndSetCover", bookID);
+  },
   pickImage(): Promise<string> {
     return call("Library.PickImage");
   },
@@ -574,6 +590,10 @@ export const Library = {
   /** TakePendingOpenFiles 取出冷启动阶段在前端挂载前收到的打开文件路径，并标记前端已就绪。 */
   takePendingOpenFiles(): Promise<string[]> {
     return call("Library.TakePendingOpenFiles");
+  },
+  /** UpdateBook 修改书名、作者与合集；不修改原书文件。 */
+  updateBook(input: UpdateBookInput): Promise<Book> {
+    return call("Library.UpdateBook", input);
   },
 } as const;
 

@@ -1,12 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { event as appEvent, onFileDrop } from "mygo-runtime";
 import type { Edge, Node, Viewport } from "@xyflow/react";
-import TopBar, { type BoardOption } from "./components/TopBar";
+import TopBar, { type BoardOption, type WorkspaceView } from "./components/TopBar";
 import ErrorBoundary from "./components/ErrorBoundary";
 import Toolbar, { type Tool } from "./components/Toolbar";
 import CanvasBoard, { markBoardDeleted, restoreBoardSaving } from "./components/CanvasBoard";
 import type { LibraryBook } from "./lib/library";
-import Sidebar from "./components/Sidebar";
 import type { ChatTarget } from "./components/ChatPanel";
 import type { AskRequest } from "./components/AskPanel";
 import type { DiagramPreviewRequest } from "./components/diagram/DiagramLightbox";
@@ -16,7 +15,7 @@ import type { ReaderProgress } from "./components/reader/useEpubReader";
 import { DEFAULT_READER_SETTINGS } from "./components/reader/settings";
 import type { SearchHit } from "./lib/search";
 import type { BookLocation, Highlight } from "./types";
-import { Board, Library, Notes, Reading, events, type ReadingSettings } from "./mygo";
+import { Board, Library, Notes, Reading, events, type BookProgress, type ReadingSettings } from "./mygo";
 import { parseEdges, parseNodes, parseViewport } from "./lib/board";
 import { emitBookdesk, onBookdesk } from "./lib/events";
 import { errorText, fileName } from "./lib/format";
@@ -29,7 +28,9 @@ type Toast = { id: string; message: string; kind: "info" | "error" };
 const ReaderView = lazy(() => import("./components/reader/ReaderView"));
 const ShareCardDialog = lazy(() => import("./components/ShareCardDialog"));
 const BookExportDialog = lazy(() => import("./components/BookExportDialog"));
-const LibraryDrawer = lazy(() => import("./components/LibraryDrawer"));
+const BookEditDialog = lazy(() => import("./components/BookEditDialog"));
+const LibraryView = lazy(() => import("./components/LibraryView"));
+const BookPickerModal = lazy(() => import("./components/BookPickerModal"));
 const ExcerptsPanel = lazy(() => import("./components/ExcerptsPanel"));
 const SearchPanel = lazy(() => import("./components/SearchPanel"));
 const ChatPanel = lazy(() => import("./components/ChatPanel"));
@@ -87,8 +88,12 @@ export default function App() {
   const boardLoadRequest = useRef(0);
   const latestReading = useRef(new Map<string, { cfi: string; spineIndex?: number; percent?: number }>());
   const pendingCardSync = useRef(new Map<string, { cfi: string; spineIndex?: number; percent?: number }>());
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [activeView, setActiveView] = useState<WorkspaceView>("desk");
+  const activeViewRef = useRef<WorkspaceView>(activeView);
+  activeViewRef.current = activeView;
+  const [bookPickerOpen, setBookPickerOpen] = useState(false);
+  const [progressByBook, setProgressByBook] = useState<Record<string, BookProgress>>({});
+  const [highlightCounts, setHighlightCounts] = useState<Record<string, number>>({});
   const [excerptsOpen, setExcerptsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -101,8 +106,10 @@ export default function App() {
   const [lookup, setLookup] = useState<LookupRequest | null>(null);
   const [shareRequest, setShareRequest] = useState<ShareCardRequest | null>(null);
   const [exportBookId, setExportBookId] = useState<string | null>(null);
+  const [editingBook, setEditingBook] = useState<LibraryBook | null>(null);
   const [diagramPreview, setDiagramPreview] = useState<DiagramPreviewRequest | null>(null);
-  const libraryMounted = useEverOpened(libraryOpen);
+  const libraryMounted = useEverOpened(activeView === "library");
+  const bookPickerMounted = useEverOpened(bookPickerOpen);
   const excerptsMounted = useEverOpened(excerptsOpen);
   const searchMounted = useEverOpened(searchOpen);
   const chatDrawerOpen = chatOpen || chatTarget !== null;
@@ -125,11 +132,11 @@ export default function App() {
   readerSessionRef.current = reader;
   const closeOverlays = useCallback(
     (opts?: {
-      keep?: "library" | "search" | "excerpts" | "settings" | "chat" | "ask" | "imageGen";
+      keep?: "picker" | "search" | "excerpts" | "settings" | "chat" | "ask" | "imageGen";
       closeDiagramGen?: boolean;
     }) => {
       const keep = opts?.keep;
-      if (keep !== "library") setLibraryOpen(false);
+      if (keep !== "picker") setBookPickerOpen(false);
       if (keep !== "search") setSearchOpen(false);
       if (keep !== "excerpts") setExcerptsOpen(false);
       if (keep !== "settings") setSettingsOpen(false);
@@ -220,6 +227,11 @@ export default function App() {
       const list = await Notes.listHighlights(null);
       // 摘录是整座书桌的，不跟着当前画布变；否则别的画布上的划线会「看不到」。
       setHighlightCount(list.length);
+      const counts: Record<string, number> = {};
+      for (const item of list) {
+        counts[item.bookId] = (counts[item.bookId] ?? 0) + 1;
+      }
+      setHighlightCounts(counts);
     } catch {
       /* 统计失败不影响阅读 */
     }
@@ -232,6 +244,23 @@ export default function App() {
   useEffect(() => {
     void refreshHighlights();
   }, [refreshHighlights]);
+
+  useEffect(() => {
+    if (activeView !== "library" && !bookPickerOpen) return;
+    let cancelled = false;
+    void Promise.resolve()
+      .then(() => Reading.listProgress())
+      .then((list) => {
+        if (cancelled || !Array.isArray(list)) return;
+        const next: Record<string, BookProgress> = {};
+        for (const p of list) next[p.bookId] = p;
+        setProgressByBook(next);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeView, bookPickerOpen, books]);
 
   // 阅读设置是全局的，启动时读一次；读不到就用默认值。
   useEffect(() => {
@@ -291,7 +320,14 @@ export default function App() {
   const refreshBoards = useCallback(async () => {
     try {
       const list = await Board.list();
-      setBoards(list.map((b) => ({ id: b.id, name: b.name, folder: b.folder })));
+      setBoards(
+        list.map((b) => ({
+          id: b.id,
+          name: b.name,
+          folder: b.folder,
+          bookIds: b.bookIds ?? [],
+        })),
+      );
     } catch {
       /* 列表刷新失败不影响当前画布 */
     }
@@ -337,8 +373,13 @@ export default function App() {
         if (cancelled) return;
         setBoards(
           summaries.length > 0
-            ? summaries.map((b) => ({ id: b.id, name: b.name, folder: b.folder }))
-            : [{ id: target.id, name: target.name, folder: null }],
+            ? summaries.map((b) => ({
+                id: b.id,
+                name: b.name,
+                folder: b.folder,
+                bookIds: b.bookIds ?? [],
+              }))
+            : [{ id: target.id, name: target.name, folder: null, bookIds: [] }],
         );
         const ok = await openBoard(target.id);
         if (!ok && !cancelled) throw new Error("画布不存在");
@@ -450,19 +491,80 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (activeView === "library") {
+      void refreshBoards();
+    }
+  }, [activeView, refreshBoards]);
+
   const addBookToBoard = useCallback((book: LibraryBook) => {
-    emitBookdesk("bookdesk:add-book", {
-      bookId: book.id,
-      title: book.title,
-      author: book.author,
-    });
+    setActiveView("desk");
+    window.setTimeout(() => {
+      emitBookdesk("bookdesk:add-book", {
+        bookId: book.id,
+        title: book.title,
+        author: book.author,
+      });
+    }, 0);
   }, []);
+
+  const jumpToBookOnBoard = useCallback(
+    async (boardId: string, book: LibraryBook) => {
+      if (boardId !== board?.id) {
+        await switchBoard(boardId);
+      }
+      setActiveView("desk");
+      window.setTimeout(() => {
+        emitBookdesk("bookdesk:add-book", {
+          bookId: book.id,
+          title: book.title,
+          author: book.author,
+        });
+      }, 40);
+    },
+    [board?.id, switchBoard],
+  );
+
+  const addManyBooksToBoard = useCallback(
+    (targets: LibraryBook[]) => {
+      if (targets.length === 0) return;
+      setActiveView("desk");
+      window.setTimeout(() => {
+        for (const book of targets) {
+          emitBookdesk("bookdesk:add-book", {
+            bookId: book.id,
+            title: book.title,
+            author: book.author,
+          });
+        }
+      }, 0);
+      toast(`已将 ${targets.length} 本书放到当前画布`);
+    },
+    [toast],
+  );
 
   const setBookCollection = useCallback(
     (bookId: string, collection: string) => {
       void Library.setCollection(bookId, collection)
         .then(() => refreshBooks())
         .catch((err) => toast(`移动失败：${errorText(err)}`, "error"));
+    },
+    [refreshBooks, toast],
+  );
+
+  const setManyBookCollection = useCallback(
+    (bookIds: string[], collection: string) => {
+      if (bookIds.length === 0) return;
+      void Promise.all(bookIds.map((id) => Library.setCollection(id, collection)))
+        .then(() => refreshBooks())
+        .then(() => {
+          toast(
+            collection
+              ? `已将 ${bookIds.length} 本书移入「${collection}」`
+              : `已将 ${bookIds.length} 本书移出合集`,
+          );
+        })
+        .catch((err) => toast(`批量移动失败：${errorText(err)}`, "error"));
     },
     [refreshBooks, toast],
   );
@@ -559,10 +661,16 @@ export default function App() {
         return;
       }
       if (boardBookIds.includes(bookId)) {
-        emitBookdesk("bookdesk:reveal-location", reveal);
+        setActiveView("desk");
+        window.setTimeout(() => {
+          emitBookdesk("bookdesk:reveal-location", reveal);
+        }, 0);
         return;
       }
-      emitBookdesk("bookdesk:add-book", { bookId, title, author, reveal });
+      setActiveView("desk");
+      window.setTimeout(() => {
+        emitBookdesk("bookdesk:add-book", { bookId, title, author, reveal });
+      }, 0);
     },
     [boardBookIds, openReader, reader],
   );
@@ -583,6 +691,30 @@ export default function App() {
     },
     [revealInBook],
   );
+
+  const handleBookUpdated = useCallback((updated: LibraryBook) => {
+    setBooks((list) => list.map((b) => (b.id === updated.id ? updated : b)));
+    setEditingBook((cur) => (cur && cur.id === updated.id ? updated : cur));
+    setReader((cur) =>
+      cur && cur.book.id === updated.id
+        ? { ...cur, book: { id: updated.id, title: updated.title, author: updated.author } }
+        : cur,
+    );
+    emitBookdesk("bookdesk:book-updated", {
+      bookId: updated.id,
+      title: updated.title,
+      author: updated.author,
+    });
+  }, []);
+
+  const allCollections = useMemo(() => {
+    const names = new Set<string>();
+    for (const book of books) {
+      const col = (book.collection ?? "").trim();
+      if (col) names.add(col);
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
+  }, [books]);
 
   // 摘录：书桌里放下并定位；阅读模式里打开对应书的全屏并跳过去。
   const openHighlight = useCallback(
@@ -648,6 +780,29 @@ export default function App() {
     }
   }, [reader]);
 
+  const sendExcerptToBoard = useCallback(
+    (highlight: Highlight, bookTitle: string) => {
+      const source = highlight.location.pageLabel
+        ? `${bookTitle} · ${highlight.location.pageLabel}`
+        : bookTitle;
+      setExcerptsOpen(false);
+      if (reader) closeReader();
+      setActiveView("desk");
+      window.setTimeout(() => {
+        emitBookdesk("bookdesk:add-quote-card", {
+          bookId: highlight.bookId,
+          bookTitle,
+          quote: highlight.text,
+          source,
+          location: highlight.location,
+          body: highlight.comment ?? undefined,
+        });
+      }, 0);
+      toast("摘录卡已放到当前画布");
+    },
+    [closeReader, reader, toast],
+  );
+
   const handleReaderProgress = useCallback((progress: ReaderProgress) => {
     readerProgressRef.current = progress;
     emitBookdesk("bookdesk:book-progress", progress);
@@ -674,6 +829,39 @@ export default function App() {
     [refreshBooks, refreshHighlights, toast],
   );
 
+  const handleDeleteManyBooks = useCallback(
+    async (targets: LibraryBook[]) => {
+      if (targets.length === 0) return;
+      const ok = window.confirm(
+        `从书架删除所选的 ${targets.length} 本书？\n\n正文索引、这些书里的划线和阅读进度都会一并删除；引用它们的摘录卡片会保留。此操作不可撤销。`,
+      );
+      if (!ok) return;
+      const deletedIds = new Set<string>();
+      let failed = 0;
+      for (const book of targets) {
+        try {
+          await Library.deleteBook(book.id);
+          deletedIds.add(book.id);
+        } catch {
+          failed += 1;
+        }
+      }
+      if (deletedIds.size > 0) {
+        setReader((current) =>
+          current && deletedIds.has(current.book.id) ? null : current,
+        );
+        await refreshBooks();
+        await refreshHighlights();
+      }
+      if (failed > 0) {
+        toast(`已删除 ${deletedIds.size} 本，${failed} 本删除失败`, "error");
+      } else {
+        toast(`已删除 ${deletedIds.size} 本书`, "info");
+      }
+    },
+    [refreshBooks, refreshHighlights, toast],
+  );
+
   // 书卡和全屏阅读翻页时都往这里报进度；写库前稍微合并一下。
   useEffect(() => {
     const savers = new Map<string, ReturnType<typeof createAutosave<Parameters<typeof Reading.saveProgress>[0]>>>();
@@ -685,6 +873,17 @@ export default function App() {
       if (pending && detail.nodeId && detail.fromCardSync) return;
       if (pending) pendingCardSync.current.delete(bookId);
       latestReading.current.set(bookId, { cfi: detail.cfi, spineIndex: detail.spineIndex, percent: detail.percent });
+      setProgressByBook((prev) => ({
+        ...prev,
+        [bookId]: {
+          bookId,
+          cfi: detail.cfi,
+          spineIndex: detail.spineIndex ?? 0,
+          percent: detail.percent ?? 0,
+          chapter: detail.chapter ?? prev[bookId]?.chapter ?? "",
+          updatedAt: Date.now(),
+        },
+      }));
       let saver = savers.get(bookId);
       if (!saver) {
         saver = createAutosave(
@@ -801,13 +1000,15 @@ export default function App() {
               ? `已导入《${first.title}》`
               : `已导入 ${result.books.length} 本书`,
           );
-          addBookToBoard({
-            id: first.id,
-            title: first.title,
-            author: first.author,
-            coverRelPath: first.coverRelPath,
-            collection: first.collection,
-          });
+          if (activeViewRef.current === "desk") {
+            addBookToBoard({
+              id: first.id,
+              title: first.title,
+              author: first.author,
+              coverRelPath: first.coverRelPath,
+              collection: first.collection,
+            });
+          }
         }
       } catch (err) {
         toast(`导入失败：${errorText(err)}`, "error");
@@ -901,20 +1102,33 @@ export default function App() {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || !event.shiftKey) return;
-      if (event.key.toLowerCase() !== "f") return;
-      event.preventDefault();
-      closeOverlays({ keep: "search" });
-      setSearchOpen((v) => !v);
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (event.shiftKey && key === "f") {
+        event.preventDefault();
+        closeOverlays({ keep: "search" });
+        setSearchOpen((v) => !v);
+        return;
+      }
+      if (!event.shiftKey && key === "k") {
+        event.preventDefault();
+        closeOverlays({ keep: "picker" });
+        setBookPickerOpen((v) => !v);
+      }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, [closeOverlays]);
 
-  // 按 Escape 优先关闭盖在最上面的查词浮层或抽屉，避免直接退出全屏阅读。
+  // 按 Escape 优先关闭盖在最上面的选书器、查词浮层或抽屉，避免直接退出全屏阅读。
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (bookPickerOpen) {
+        event.preventDefault();
+        setBookPickerOpen(false);
+        return;
+      }
       if (lookup) {
         event.preventDefault();
         setLookup(null);
@@ -954,16 +1168,12 @@ export default function App() {
       if (excerptsOpen) {
         event.preventDefault();
         setExcerptsOpen(false);
-        return;
-      }
-      if (libraryOpen) {
-        event.preventDefault();
-        setLibraryOpen(false);
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, [
+    bookPickerOpen,
     lookup,
     settingsOpen,
     chatTarget,
@@ -973,7 +1183,6 @@ export default function App() {
     diagramGenOpen,
     searchOpen,
     excerptsOpen,
-    libraryOpen,
   ]);
 
   useEffect(() => {
@@ -1125,26 +1334,27 @@ export default function App() {
     <div className="app">
       {reader ? null : (
         <TopBar
+          activeView={activeView}
+          bookCount={books.length}
           boards={boards}
           activeBoardId={board?.id ?? ""}
           boardName={board?.name ?? "我的画布"}
           highlightCount={highlightCount}
           searchOpen={searchOpen}
           settingsOpen={settingsOpen}
-          sidebarOpen={sidebarOpen}
           uiTheme={uiTheme}
           onToggleTheme={toggleUiTheme}
-          onToggleSidebar={() => setSidebarOpen((v) => !v)}
+          onSwitchView={(view) => {
+            closeOverlays({ closeDiagramGen: true });
+            setActiveView(view);
+          }}
           onAddBook={() => void runImport()}
           onOpenBoards={() => void refreshBoards()}
           onSwitchBoard={(id) => void switchBoard(id)}
           onCreateBoard={() => void createBoard()}
           onRenameBoard={(id, name) => void renameBoard(id, name)}
           onDeleteBoard={(id) => void deleteBoard(id)}
-          onOpenLibrary={() => {
-            closeOverlays({ keep: "library" });
-            setLibraryOpen((v) => !v);
-          }}
+          onSetBoardFolder={setBoardFolder}
           onOpenExcerpts={toggleExcerpts}
           onImportNotes={() => void importNotes()}
           onOpenSearch={toggleSearch}
@@ -1160,21 +1370,26 @@ export default function App() {
           onOpenChat={openChatCenter}
         />
       )}
-      <div className={`app-body ${sidebarOpen ? "has-sidebar" : ""}`}>
+      <div className="app-body">
         <div
           className="desk-layer"
-          inert={Boolean(reader)}
-          aria-hidden={Boolean(reader)}
+          inert={Boolean(reader) || activeView === "library"}
+          aria-hidden={Boolean(reader) || activeView === "library"}
         >
           <Toolbar
             tool={tool}
             onSelect={setTool}
             onAddTextCard={addTextCard}
             onAddImageCard={() => void addImageCard()}
+            onAddSection={() => emitBookdesk("bookdesk:add-section")}
             onAddBook={() => void runImport()}
+            onPickBook={() => {
+              closeOverlays({ keep: "picker" });
+              setBookPickerOpen(true);
+            }}
             onOpenLibrary={() => {
-              closeOverlays({ keep: "library" });
-              setLibraryOpen((v) => !v);
+              closeOverlays({ closeDiagramGen: true });
+              setActiveView("library");
             }}
             onFitView={() => emitBookdesk("bookdesk:fit-view")}
             onCreateBoard={() => void createBoard()}
@@ -1182,21 +1397,6 @@ export default function App() {
             onGenerateDiagram={toggleDiagramGenerator}
             diagramOpen={diagramGenOpen}
           />
-          {sidebarOpen ? (
-            <Sidebar
-              books={books}
-              boards={boards}
-              activeBoardId={board?.id ?? ""}
-              onRead={(book) => void openReader(book.id)}
-              onAddToBoard={addBookToBoard}
-              onSwitchBoard={(id) => void switchBoard(id)}
-              onCreateBoard={() => void createBoard()}
-              onSetCollection={setBookCollection}
-              onSetFolder={setBoardFolder}
-              onImport={() => void runImport()}
-              onDelete={(book) => void handleDeleteBook(book)}
-            />
-          ) : null}
           {board && boardState ? (
             <ErrorBoundary variant="panel" title="画布显示遇到问题" resetKey={board.id}>
               <CanvasBoard
@@ -1209,10 +1409,11 @@ export default function App() {
                 hasStoredViewport={boardState.stored}
                 hasBooks={books.length > 0}
                 darkMode={uiTheme === "dark"}
+                readerSettings={readerSettings}
                 onAddBook={() => void runImport()}
                 onOpenLibrary={() => {
-                  setSearchOpen(false);
-                  setLibraryOpen(true);
+                  closeOverlays({ keep: "picker" });
+                  setBookPickerOpen(true);
                 }}
                 onSaveError={saveError}
               />
@@ -1238,6 +1439,38 @@ export default function App() {
             <div className="canvas-wrap canvas-loading">正在打开画布…</div>
           )}
         </div>
+        {libraryMounted ? (
+          <div
+            className={`library-layer ${activeView === "library" ? "is-open" : ""}`}
+            inert={Boolean(reader) || activeView !== "library"}
+            aria-hidden={Boolean(reader) || activeView !== "library"}
+          >
+            <ErrorBoundary variant="panel" title="书架显示遇到问题">
+              <Suspense fallback={null}>
+                <LibraryView
+                  books={books}
+                  progressByBook={progressByBook}
+                  highlightCounts={highlightCounts}
+                  boards={boards}
+                  activeBoardId={board?.id ?? ""}
+                  boardBookIds={boardBookIds}
+                  activeBoardName={board?.name ?? "我的画布"}
+                  onRead={(book) => void openReader(book.id)}
+                  onAddToBoard={addBookToBoard}
+                  onJumpToBoard={(boardId, book) => void jumpToBookOnBoard(boardId, book)}
+                  onAddManyToBoard={addManyBooksToBoard}
+                  onSetCollection={setBookCollection}
+                  onSetManyCollection={setManyBookCollection}
+                  onImport={() => void runImport()}
+                  onImportFolder={() => void importFolder()}
+                  onEditBook={(book) => setEditingBook(book)}
+                  onDelete={(book) => void handleDeleteBook(book)}
+                  onDeleteMany={(targets) => void handleDeleteManyBooks(targets)}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
+        ) : null}
         {reader ? (
           <ErrorBoundary
             variant="panel"
@@ -1258,27 +1491,32 @@ export default function App() {
                 onProgress={handleReaderProgress}
                 onOpenExcerpts={toggleExcerpts}
                 onOpenSearch={toggleSearch}
+                onOpenBookPicker={() => {
+                  closeOverlays({ keep: "picker" });
+                  setBookPickerOpen(true);
+                }}
+                backLabel={activeView === "library" ? "书架" : "书桌"}
               />
             </Suspense>
           </ErrorBoundary>
         ) : null}
-        {libraryMounted ? (
+        {bookPickerMounted ? (
           <Suspense fallback={null}>
-            <LibraryDrawer
-              open={libraryOpen}
+            <BookPickerModal
+              open={bookPickerOpen}
+              mode={reader ? "reader" : "desk"}
               books={books}
-              onClose={() => setLibraryOpen(false)}
-              onAdd={(book) => {
-                addBookToBoard(book);
-                setLibraryOpen(false);
-              }}
-              onRead={(book) => {
-                setLibraryOpen(false);
-                void openReader(book.id);
+              progressByBook={progressByBook}
+              boardBookIds={boardBookIds}
+              currentReaderBookId={reader?.book.id ?? null}
+              onClose={() => setBookPickerOpen(false)}
+              onAddToBoard={addBookToBoard}
+              onRead={(book) => void openReader(book.id)}
+              onOpenFullLibrary={() => {
+                if (reader) closeReader();
+                setActiveView("library");
               }}
               onImport={() => void runImport()}
-              onImportFolder={() => void importFolder()}
-              onDelete={(book) => void handleDeleteBook(book)}
             />
           </Suspense>
         ) : null}
@@ -1289,6 +1527,7 @@ export default function App() {
               books={books}
               onClose={() => setExcerptsOpen(false)}
               onOpenHighlight={openHighlight}
+              onSendToBoard={sendExcerptToBoard}
             />
           </Suspense>
         ) : null}
@@ -1390,6 +1629,17 @@ export default function App() {
             onClose={() => setExportBookId(null)}
             onDone={(message) => toast(message)}
             onError={(message) => toast(message, "error")}
+          />
+        </Suspense>
+      ) : null}
+      {editingBook ? (
+        <Suspense fallback={null}>
+          <BookEditDialog
+            book={editingBook}
+            collections={allCollections}
+            onClose={() => setEditingBook(null)}
+            onUpdated={handleBookUpdated}
+            onNotice={(message, kind) => toast(message, kind)}
           />
         </Suspense>
       ) : null}

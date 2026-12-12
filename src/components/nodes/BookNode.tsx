@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import {
   ChevronLeft,
@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { RevealTarget } from "../../lib/reveal";
 import { emitBookdesk, onBookdesk } from "../../lib/events";
+import { BookCardSettingsContext } from "../ActiveBookContext";
 import ErrorBoundary from "../ErrorBoundary";
 import CommentPopover from "../reader/CommentPopover";
 import FindPopover from "../reader/FindPopover";
@@ -49,6 +50,7 @@ export function BookCard({ id, data: d, selected, children }: {
   id: string; data: BookNodeData; selected?: boolean; children?: ReactNode;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const cardSettings = useContext(BookCardSettingsContext);
 
   const [tocOpen, setTocOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
@@ -56,6 +58,7 @@ export function BookCard({ id, data: d, selected, children }: {
   const reader = useEpubReader(hostRef, {
     bookId: d.bookId,
     title: d.title ?? "未命名书籍",
+    settings: cardSettings,
     initialCfi: typeof d.cfi === "string" ? d.cfi : null,
     initialSpineIndex: typeof d.spineIndex === "number" ? d.spineIndex : 0,
     initialPercent: typeof d.percent === "number" ? d.percent : 0,

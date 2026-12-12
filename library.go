@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"bookdesk/internal/mobi"
 
@@ -407,6 +408,100 @@ func (Library) DeleteBook(ctx context.Context, bookID string) error {
 // SetCollection 把一本书放进书架收藏；空字符串表示移出收藏。
 func (Library) SetCollection(ctx context.Context, bookID, collection string) error {
 	return setBookCollection(bookID, collection)
+}
+
+// UpdateBook 修改书名、作者与合集；不修改原书文件。
+func (Library) UpdateBook(ctx context.Context, input UpdateBookInput) (Book, error) {
+	updated, err := updateBookMeta(input)
+	if err != nil {
+		return Book{}, err
+	}
+	if updated == nil {
+		return Book{}, fmt.Errorf("找不到这本书")
+	}
+	return *updated, nil
+}
+
+// PickAndSetCover 选择一张本地图片替换书籍封面；取消选择时返回 nil。
+func (Library) PickAndSetCover(ctx context.Context, bookID string) (*Book, error) {
+	if !isSafeID(bookID) {
+		return nil, fmt.Errorf("无效的书籍 ID")
+	}
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:  mygo.CallerWindow(ctx),
+		Title:   "选择书籍封面",
+		Filters: []mygo.FileFilter{{Name: "图片", Extensions: []string{"png", "jpg", "jpeg", "gif", "webp"}}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	return setBookCoverFromFile(bookID, paths[0])
+}
+
+func setBookCoverFromFile(bookID, srcPath string) (*Book, error) {
+	if !isSafeID(bookID) {
+		return nil, fmt.Errorf("无效的书籍 ID")
+	}
+	book, err := getBook(bookID)
+	if err != nil {
+		return nil, err
+	}
+	if book == nil {
+		return nil, fmt.Errorf("找不到这本书")
+	}
+	ext := extensionLower(srcPath)
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+	default:
+		return nil, fmt.Errorf("不支持的封面图片格式")
+	}
+	bookDir := filepath.Join(booksDir, bookID)
+	if err := ensureDir(bookDir); err != nil {
+		return nil, err
+	}
+	coverName := fmt.Sprintf("cover-%d%s", time.Now().UnixMilli(), ext)
+	destPath := filepath.Join(bookDir, coverName)
+	if err := copyFile(srcPath, destPath); err != nil {
+		return nil, err
+	}
+	rel := fmt.Sprintf("books/%s/%s", bookID, coverName)
+	updated, err := setBookCoverPath(bookID, &rel)
+	if err != nil {
+		_ = os.Remove(destPath)
+		return nil, err
+	}
+	if book.CoverRelPath != nil && *book.CoverRelPath != "" && *book.CoverRelPath != rel {
+		_ = os.Remove(filepath.Join(userDataDir, *book.CoverRelPath))
+	}
+	return updated, nil
+}
+
+// ClearCover 移除书籍自定义或原有封面，恢复为纸质排版封面。
+func (Library) ClearCover(ctx context.Context, bookID string) (Book, error) {
+	if !isSafeID(bookID) {
+		return Book{}, fmt.Errorf("无效的书籍 ID")
+	}
+	book, err := getBook(bookID)
+	if err != nil {
+		return Book{}, err
+	}
+	if book == nil {
+		return Book{}, fmt.Errorf("找不到这本书")
+	}
+	updated, err := setBookCoverPath(bookID, nil)
+	if err != nil {
+		return Book{}, err
+	}
+	if book.CoverRelPath != nil && *book.CoverRelPath != "" {
+		_ = os.Remove(filepath.Join(userDataDir, *book.CoverRelPath))
+	}
+	if updated == nil {
+		return Book{}, fmt.Errorf("找不到这本书")
+	}
+	return *updated, nil
 }
 
 func (Library) ChapterText(ctx context.Context, bookID string, spineIndex int64) (*ChapterText, error) {

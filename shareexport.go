@@ -74,12 +74,19 @@ func collectShareItems(book Book, highlights []Highlight, cards []Card) []BookSh
 		}
 		key := normalizeSpace(quote)
 		matched[key] = true
+		var combinedNotes []string
+		if comment := deref(h.Comment); comment != "" {
+			combinedNotes = appendDistinct(combinedNotes, comment)
+		}
+		for _, n := range notesByQuote[key] {
+			combinedNotes = appendDistinct(combinedNotes, n)
+		}
 		items = append(items, BookShareItem{
 			ID:        "hl:" + h.ID,
 			Quote:     quote,
 			Chapter:   deref(h.Location.PageLabel),
 			Color:     fallbackColor(h.Color),
-			Note:      strings.Join(notesByQuote[key], "\n\n"),
+			Note:      strings.Join(combinedNotes, "\n\n"),
 			CreatedAt: h.CreatedAt,
 		})
 	}

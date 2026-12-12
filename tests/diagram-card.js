@@ -349,9 +349,13 @@ try {
     "找不到工具栏画图解按钮",
   );
   toolBtn.click();
-  await wait(80);
-
-  const panel = document.querySelector(".diagramgen-panel");
+  const panel = await waitFor(
+    () => {
+      const el = document.querySelector(".diagramgen-panel");
+      return el && !el.classList.contains("is-hidden") ? el : null;
+    },
+    "打开画布轻量「画图解」浮层",
+  );
   assert(panel && !panel.classList.contains("is-hidden"), "打开画布轻量「画图解」浮层");
 
   // 2. 验证自动带入整块画布的两张跨书原卡 + 自动多选两本参考书籍
@@ -390,7 +394,13 @@ try {
   assert(Boolean(diagramCalls[1].checkFeedback), "自修请求携带静态几何检查反馈");
   assert(card.textContent.includes("事件因果图解"), "图解卡标题渲染正确");
 
-  const canvas = card.querySelector("canvas.diagram-canvas");
+  const canvas = await waitFor(
+    () => {
+      const el = card.querySelector("canvas.diagram-canvas");
+      return el && el.width > 0 && el.height > 0 ? el : null;
+    },
+    "roughjs 手绘 Canvas 渲染成功",
+  );
   assert(canvas && canvas.width > 0 && canvas.height > 0, "roughjs 手绘 Canvas 渲染成功");
 
   // 4. 点击播放、测试播放中「从头播放」重置进度、以及「上一步 / 下一步」按步查看
