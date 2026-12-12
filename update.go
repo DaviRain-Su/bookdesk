@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	appVersion           = "0.4.0"
+	appVersion           = "0.5.0"
 	defaultReleaseAPIURL = "https://api.github.com/repos/DaviRain-Su/bookdesk/releases/latest"
 	defaultReleasePage   = "https://github.com/DaviRain-Su/bookdesk/releases"
 )
